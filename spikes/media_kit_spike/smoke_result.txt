@@ -1,0 +1,1 @@
+[SMOKE_RESULT] PASS | HLS: pos=30s dim=1920x1080 | MP4: pos=16s dim=320x240 | err=None
