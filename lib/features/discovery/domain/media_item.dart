@@ -67,6 +67,15 @@ class MediaRelation {
   final String? posterUrl;
 }
 
+/// Cast member summary from provider credits.
+class CastMember {
+  const CastMember({required this.name, this.character, this.profileUrl});
+
+  final String name;
+  final String? character;
+  final String? profileUrl;
+}
+
 /// Canonical metadata model returned by discovery repositories.
 ///
 /// Preserves [externalId] and [provider] without assuming IDs are
@@ -92,6 +101,15 @@ class MediaItem {
     this.seasonLabel,
     this.seasons = const <SeasonSummary>[],
     this.relations = const <MediaRelation>[],
+    this.originalTitle,
+    this.voteCount,
+    this.certification,
+    this.lastAirDate,
+    this.productionCompanies = const <String>[],
+    this.studios = const <String>[],
+    this.cast = const <CastMember>[],
+    this.recommendations = const <MediaItem>[],
+    this.similar = const <MediaItem>[],
   });
 
   final String externalId;
@@ -113,6 +131,15 @@ class MediaItem {
   final String? seasonLabel;
   final List<SeasonSummary> seasons;
   final List<MediaRelation> relations;
+  final String? originalTitle;
+  final int? voteCount;
+  final String? certification;
+  final String? lastAirDate;
+  final List<String> productionCompanies;
+  final List<String> studios;
+  final List<CastMember> cast;
+  final List<MediaItem> recommendations;
+  final List<MediaItem> similar;
 
   /// Stable composite key used for local caching and library references.
   String get compositeId => '${provider.name}:${mediaType.name}:$externalId';

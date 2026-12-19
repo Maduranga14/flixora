@@ -102,7 +102,8 @@ class TmdbMetadataRepository implements MetadataRepository {
       _ => '/search/multi',
     };
     return _fetchPagedList(
-      cacheKey: 'tmdb:search:${type?.name ?? 'all'}:${trimmed.toLowerCase()}:p$page',
+      cacheKey:
+          'tmdb:search:${type?.name ?? 'all'}:${trimmed.toLowerCase()}:p$page',
       path: path,
       queryParameters: <String, Object?>{
         'query': trimmed,
@@ -122,7 +123,7 @@ class TmdbMetadataRepository implements MetadataRepository {
     required MediaType type,
     CancelToken? cancelToken,
   }) async {
-    final cacheKey = 'tmdb:details:${type.name}:$externalId';
+    final cacheKey = 'tmdb:details:v2:${type.name}:$externalId';
     final cached = await cache.getValid(cacheKey);
     if (cached != null) {
       final item = tmdbJsonToMediaItem(cached, forcedType: type);
@@ -143,11 +144,18 @@ class TmdbMetadataRepository implements MetadataRepository {
       );
     }
 
-    final path = type == MediaType.movie ? '/movie/$externalId' : '/tv/$externalId';
+    final path = type == MediaType.movie
+        ? '/movie/$externalId'
+        : '/tv/$externalId';
     try {
       final resp = await dio.get<dynamic>(
         '${config.tmdbBaseUrl}$path',
-        queryParameters: <String, Object?>{'api_key': config.tmdbApiKey},
+        queryParameters: <String, Object?>{
+          'api_key': config.tmdbApiKey,
+          'append_to_response': type == MediaType.movie
+              ? 'credits,recommendations,similar,release_dates'
+              : 'credits,recommendations,similar',
+        },
         cancelToken: cancelToken,
       );
       final data = resp.data;
@@ -236,8 +244,10 @@ class TmdbMetadataRepository implements MetadataRepository {
           ),
         );
       }
-      final episodes =
-          tmdbSeasonJsonToEpisodes(data, seasonNumber: seasonNumber);
+      final episodes = tmdbSeasonJsonToEpisodes(
+        data,
+        seasonNumber: seasonNumber,
+      );
       await cache.put(
         cacheKey: cacheKey,
         provider: providerId,

@@ -1,3 +1,5 @@
+import 'package:dio/dio.dart';
+
 import '../../../core/errors/result.dart';
 import '../../discovery/domain/media_item.dart';
 import 'playable_source.dart';
@@ -12,5 +14,6 @@ abstract interface class SourceProvider {
     required MediaItem item,
     int? seasonNumber,
     int? episodeNumber,
+    CancelToken? cancelToken,
   });
 }

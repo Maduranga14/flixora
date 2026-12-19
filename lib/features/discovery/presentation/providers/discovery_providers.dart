@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../app/providers.dart';
 import '../../../../core/errors/app_failure.dart';
 import '../../../../core/errors/result.dart';
+import '../../../library/domain/library_models.dart';
 import '../../data/anilist/anilist_metadata_repository.dart';
 import '../../data/metadata_cache_store.dart';
 import '../../data/tmdb/tmdb_metadata_repository.dart';
@@ -44,16 +45,25 @@ class DiscoveryFeedState {
     required this.popularMovies,
     required this.popularTv,
     required this.popularAnime,
+    required this.trendingAnime,
   });
 
   final Result<PagedMediaResult> trending;
   final Result<PagedMediaResult> popularMovies;
   final Result<PagedMediaResult> popularTv;
   final Result<PagedMediaResult> popularAnime;
+  final Result<PagedMediaResult> trendingAnime;
 }
 
-final discoveryFeedProvider =
-    FutureProvider.autoDispose<DiscoveryFeedState>((ref) async {
+final watchHistoryStreamProvider = StreamProvider<List<WatchHistoryItem>>((
+  ref,
+) {
+  return ref.watch(libraryRepositoryProvider).watchHistory();
+});
+
+final discoveryFeedProvider = FutureProvider.autoDispose<DiscoveryFeedState>((
+  ref,
+) async {
   final tmdb = ref.watch(tmdbMetadataRepositoryProvider);
   final anilist = ref.watch(anilistMetadataRepositoryProvider);
   final cancelToken = CancelToken();
@@ -86,7 +96,8 @@ final discoveryFeedProvider =
         items: combinedTrendingItems,
         page: 1,
         hasNextPage: true,
-        fromCache: (tmdbTrending.valueOrNull?.fromCache ?? false) ||
+        fromCache:
+            (tmdbTrending.valueOrNull?.fromCache ?? false) ||
             (animeTrending.valueOrNull?.fromCache ?? false),
       ),
     );
@@ -103,6 +114,7 @@ final discoveryFeedProvider =
     popularMovies: results[1],
     popularTv: results[2],
     popularAnime: results[3],
+    trendingAnime: animeTrending,
   );
 });
 
@@ -158,7 +170,10 @@ class DiscoverySearchController extends Notifier<DiscoverySearchState> {
     return const DiscoverySearchState();
   }
 
-  void updateQuery(String rawQuery, {Duration debounce = const Duration(milliseconds: 350)}) {
+  void updateQuery(
+    String rawQuery, {
+    Duration debounce = const Duration(milliseconds: 350),
+  }) {
     final trimmed = rawQuery.trim();
     _debounce?.cancel();
     _activeCancelToken?.cancel('superseded');
@@ -174,11 +189,7 @@ class DiscoverySearchController extends Notifier<DiscoverySearchState> {
       return;
     }
 
-    state = state.copyWith(
-      query: rawQuery,
-      isLoading: true,
-      clearError: true,
-    );
+    state = state.copyWith(query: rawQuery, isLoading: true, clearError: true);
 
     _debounce = Timer(debounce, () {
       unawaited(_executeSearch(trimmed, state.filter));
@@ -237,9 +248,10 @@ class DiscoverySearchController extends Notifier<DiscoverySearchState> {
 }
 
 final discoverySearchControllerProvider =
-    NotifierProvider.autoDispose<DiscoverySearchController, DiscoverySearchState>(
-  DiscoverySearchController.new,
-);
+    NotifierProvider.autoDispose<
+      DiscoverySearchController,
+      DiscoverySearchState
+    >(DiscoverySearchController.new);
 
 typedef MediaDetailsKey = ({
   MetadataProviderId provider,
@@ -249,28 +261,28 @@ typedef MediaDetailsKey = ({
 
 final mediaDetailsProvider = FutureProvider.autoDispose
     .family<Result<MediaItem>, MediaDetailsKey>((ref, key) {
-  final repo = key.provider == MetadataProviderId.tmdb
-      ? ref.watch(tmdbMetadataRepositoryProvider)
-      : ref.watch(anilistMetadataRepositoryProvider);
-  final cancelToken = CancelToken();
-  ref.onDispose(cancelToken.cancel);
-  return repo.getDetails(
-    externalId: key.externalId,
-    type: key.mediaType,
-    cancelToken: cancelToken,
-  );
-});
+      final repo = key.provider == MetadataProviderId.tmdb
+          ? ref.watch(tmdbMetadataRepositoryProvider)
+          : ref.watch(anilistMetadataRepositoryProvider);
+      final cancelToken = CancelToken();
+      ref.onDispose(cancelToken.cancel);
+      return repo.getDetails(
+        externalId: key.externalId,
+        type: key.mediaType,
+        cancelToken: cancelToken,
+      );
+    });
 
 typedef TvSeasonKey = ({String tvId, int seasonNumber});
 
 final tvSeasonEpisodesProvider = FutureProvider.autoDispose
     .family<Result<List<EpisodeSummary>>, TvSeasonKey>((ref, key) {
-  final repo = ref.watch(tmdbMetadataRepositoryProvider);
-  final cancelToken = CancelToken();
-  ref.onDispose(cancelToken.cancel);
-  return repo.getTvSeasonDetails(
-    tvId: key.tvId,
-    seasonNumber: key.seasonNumber,
-    cancelToken: cancelToken,
-  );
-});
+      final repo = ref.watch(tmdbMetadataRepositoryProvider);
+      final cancelToken = CancelToken();
+      ref.onDispose(cancelToken.cancel);
+      return repo.getTvSeasonDetails(
+        tvId: key.tvId,
+        seasonNumber: key.seasonNumber,
+        cancelToken: cancelToken,
+      );
+    });

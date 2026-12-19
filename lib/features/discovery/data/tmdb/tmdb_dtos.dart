@@ -5,6 +5,9 @@ const String _tmdbImageBase = 'https://image.tmdb.org/t/p';
 String? tmdbPosterUrl(String? path) =>
     (path == null || path.isEmpty) ? null : '$_tmdbImageBase/w500$path';
 
+String? tmdbProfileUrl(String? path) =>
+    (path == null || path.isEmpty) ? null : '$_tmdbImageBase/w185$path';
+
 String? tmdbBackdropUrl(String? path) =>
     (path == null || path.isEmpty) ? null : '$_tmdbImageBase/w1280$path';
 
@@ -63,10 +66,72 @@ List<String> _parseGenres(Map<String, dynamic> json) {
   return const <String>[];
 }
 
+String? _parseUsCertification(Map<String, dynamic> json) {
+  final rd = json['release_dates'];
+  if (rd is! Map<String, dynamic> || rd['results'] is! List) return null;
+  for (final country
+      in (rd['results'] as List).whereType<Map<String, dynamic>>()) {
+    if (country['iso_3166_1']?.toString() != 'US') continue;
+    final list = country['release_dates'];
+    if (list is! List) continue;
+    for (final entry in list.whereType<Map<String, dynamic>>()) {
+      final cert = entry['certification']?.toString().trim();
+      if (cert != null && cert.isNotEmpty) return cert;
+    }
+  }
+  return null;
+}
+
+List<CastMember> _parseCast(Map<String, dynamic> json) {
+  final credits = json['credits'];
+  if (credits is! Map<String, dynamic> || credits['cast'] is! List) {
+    return const <CastMember>[];
+  }
+  return (credits['cast'] as List)
+      .whereType<Map<String, dynamic>>()
+      .take(12)
+      .map((c) {
+        final name = c['name']?.toString().trim() ?? '';
+        if (name.isEmpty) return null;
+        final character = c['character']?.toString().trim();
+        return CastMember(
+          name: name,
+          character: (character != null && character.isNotEmpty)
+              ? character
+              : null,
+          profileUrl: tmdbProfileUrl(c['profile_path']?.toString()),
+        );
+      })
+      .whereType<CastMember>()
+      .toList();
+}
+
+List<MediaItem> _parseNestedMediaList(
+  Object? container, {
+  required MediaType forcedType,
+}) {
+  if (container is! Map<String, dynamic> || container['results'] is! List) {
+    return const <MediaItem>[];
+  }
+  return (container['results'] as List)
+      .whereType<Map<String, dynamic>>()
+      .take(10)
+      .map(
+        (m) => tmdbJsonToMediaItem(
+          m,
+          forcedType: forcedType,
+          includeNested: false,
+        ),
+      )
+      .whereType<MediaItem>()
+      .toList();
+}
+
 /// Maps a TMDB list or detail JSON object into a domain [MediaItem].
 MediaItem? tmdbJsonToMediaItem(
   Map<String, dynamic> json, {
   MediaType? forcedType,
+  bool includeNested = true,
 }) {
   final rawMediaType = json['media_type']?.toString();
   final MediaType? mediaType;
@@ -94,8 +159,8 @@ MediaItem? tmdbJsonToMediaItem(
     return null;
   }
 
-  final releaseDate =
-      (json['release_date'] ?? json['first_air_date'])?.toString();
+  final releaseDate = (json['release_date'] ?? json['first_air_date'])
+      ?.toString();
   final voteAverage = (json['vote_average'] as num?)?.toDouble();
 
   int? runtimeMinutes = (json['runtime'] as num?)?.toInt();
@@ -108,7 +173,8 @@ MediaItem? tmdbJsonToMediaItem(
 
   final seasons = <SeasonSummary>[];
   if (json['seasons'] is List) {
-    for (final s in (json['seasons'] as List).whereType<Map<String, dynamic>>()) {
+    for (final s
+        in (json['seasons'] as List).whereType<Map<String, dynamic>>()) {
       final num? sNum = s['season_number'] as num?;
       final name = s['name']?.toString();
       if (sNum == null || name == null) continue;
@@ -125,6 +191,27 @@ MediaItem? tmdbJsonToMediaItem(
     }
   }
 
+  final rawOriginalTitle = (json['original_title'] ?? json['original_name'])
+      ?.toString()
+      .trim();
+  final originalTitle =
+      (rawOriginalTitle != null &&
+          rawOriginalTitle.isNotEmpty &&
+          rawOriginalTitle != title)
+      ? rawOriginalTitle
+      : null;
+
+  final voteCount = (json['vote_count'] as num?)?.toInt();
+  final lastAirDate = json['last_air_date']?.toString().trim();
+  final productionCompanies = (json['production_companies'] is List)
+      ? (json['production_companies'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map((c) => c['name']?.toString().trim() ?? '')
+            .where((n) => n.isNotEmpty)
+            .take(6)
+            .toList()
+      : const <String>[];
+
   return MediaItem(
     externalId: id,
     provider: MetadataProviderId.tmdb,
@@ -133,7 +220,9 @@ MediaItem? tmdbJsonToMediaItem(
     overview: json['overview']?.toString(),
     posterUrl: tmdbPosterUrl(json['poster_path']?.toString()),
     backdropUrl: tmdbBackdropUrl(json['backdrop_path']?.toString()),
-    releaseDate: (releaseDate != null && releaseDate.isNotEmpty) ? releaseDate : null,
+    releaseDate: (releaseDate != null && releaseDate.isNotEmpty)
+        ? releaseDate
+        : null,
     releaseYear: _parseYear(releaseDate),
     rating: (voteAverage != null && voteAverage > 0) ? voteAverage : null,
     genres: _parseGenres(json),
@@ -142,6 +231,20 @@ MediaItem? tmdbJsonToMediaItem(
     seasonCount: (json['number_of_seasons'] as num?)?.toInt(),
     status: json['status']?.toString(),
     seasons: seasons,
+    originalTitle: originalTitle,
+    voteCount: (voteCount != null && voteCount > 0) ? voteCount : null,
+    certification: includeNested ? _parseUsCertification(json) : null,
+    lastAirDate: (lastAirDate != null && lastAirDate.isNotEmpty)
+        ? lastAirDate
+        : null,
+    productionCompanies: productionCompanies,
+    cast: includeNested ? _parseCast(json) : const <CastMember>[],
+    recommendations: includeNested
+        ? _parseNestedMediaList(json['recommendations'], forcedType: mediaType)
+        : const <MediaItem>[],
+    similar: includeNested
+        ? _parseNestedMediaList(json['similar'], forcedType: mediaType)
+        : const <MediaItem>[],
   );
 }
 

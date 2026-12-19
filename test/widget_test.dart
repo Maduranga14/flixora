@@ -7,6 +7,8 @@ import 'package:flixora/core/errors/result.dart';
 import 'package:flixora/features/discovery/domain/media_item.dart';
 import 'package:flixora/features/discovery/domain/metadata_repository.dart';
 import 'package:flixora/features/discovery/presentation/providers/discovery_providers.dart';
+import 'package:flixora/features/discovery/presentation/widgets/media_details_chrome.dart';
+import 'package:flixora/features/library/domain/library_models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,43 +23,39 @@ class _EmptyRepo implements MetadataRepository {
     required String externalId,
     required MediaType type,
     CancelToken? cancelToken,
-  }) async =>
-      const Success<MediaItem>(
-        MediaItem(
-          externalId: '1',
-          provider: MetadataProviderId.tmdb,
-          mediaType: MediaType.movie,
-          title: 'Sample',
-        ),
-      );
+  }) async => const Success<MediaItem>(
+    MediaItem(
+      externalId: '1',
+      provider: MetadataProviderId.tmdb,
+      mediaType: MediaType.movie,
+      title: 'Sample',
+    ),
+  );
 
   @override
   Future<Result<PagedMediaResult>> getPopular({
     required MediaType type,
     int page = 1,
     CancelToken? cancelToken,
-  }) async =>
-      const Success<PagedMediaResult>(
-        PagedMediaResult(items: [], page: 1, hasNextPage: false),
-      );
+  }) async => const Success<PagedMediaResult>(
+    PagedMediaResult(items: [], page: 1, hasNextPage: false),
+  );
 
   @override
   Future<Result<PagedMediaResult>> getTrending({
     MediaType? type,
     int page = 1,
     CancelToken? cancelToken,
-  }) async =>
-      const Success<PagedMediaResult>(
-        PagedMediaResult(items: [], page: 1, hasNextPage: false),
-      );
+  }) async => const Success<PagedMediaResult>(
+    PagedMediaResult(items: [], page: 1, hasNextPage: false),
+  );
 
   @override
   Future<Result<List<EpisodeSummary>>> getTvSeasonDetails({
     required String tvId,
     required int seasonNumber,
     CancelToken? cancelToken,
-  }) async =>
-      const Success<List<EpisodeSummary>>([]);
+  }) async => const Success<List<EpisodeSummary>>([]);
 
   @override
   Future<Result<PagedMediaResult>> search({
@@ -65,10 +63,9 @@ class _EmptyRepo implements MetadataRepository {
     MediaType? type,
     int page = 1,
     CancelToken? cancelToken,
-  }) async =>
-      const Success<PagedMediaResult>(
-        PagedMediaResult(items: [], page: 1, hasNextPage: false),
-      );
+  }) async => const Success<PagedMediaResult>(
+    PagedMediaResult(items: [], page: 1, hasNextPage: false),
+  );
 }
 
 void main() {
@@ -82,10 +79,18 @@ void main() {
       ProviderScope(
         overrides: [
           appDatabaseProvider.overrideWithValue(db),
-          tmdbMetadataRepositoryProvider
-              .overrideWithValue(_EmptyRepo(MetadataProviderId.tmdb)),
-          anilistMetadataRepositoryProvider
-              .overrideWithValue(_EmptyRepo(MetadataProviderId.anilist)),
+          watchHistoryStreamProvider.overrideWith(
+            (ref) => Stream.value(const <WatchHistoryItem>[]),
+          ),
+          watchlistStreamProvider.overrideWith(
+            (ref) => Stream.value(const <WatchlistItem>[]),
+          ),
+          tmdbMetadataRepositoryProvider.overrideWithValue(
+            _EmptyRepo(MetadataProviderId.tmdb),
+          ),
+          anilistMetadataRepositoryProvider.overrideWithValue(
+            _EmptyRepo(MetadataProviderId.anilist),
+          ),
         ],
         child: const FlixoraApp(),
       ),

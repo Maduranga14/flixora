@@ -28,8 +28,12 @@ lib/
     │   ├── domain/               # MediaItem, SeasonSummary, EpisodeSummary, MetadataRepository
     │   ├── data/                 # TmdbMetadataRepository, AniListMetadataRepository, MetadataCacheStore
     │   └── presentation/         # DiscoveryPage, SearchPage, MediaDetailsPage, AboutPage
-    ├── playback/domain/          # SourceProvider, VideoPlayerBackend, PlaybackCoordinator
+    ├── playback/
+    │   ├── domain/               # PlayableSource, SourceAuthorizationPolicy, SourceRanker, VideoPlayerBackend, PlaybackCoordinator
+    │   ├── data/                 # InternetArchiveSourceProvider, PeerTubeSourceProvider, MediaKitVideoBackend, DefaultPlaybackCoordinator
+    │   └── presentation/         # PlaybackPage & Riverpod playback providers
     ├── library/                  # Offline-first watchlist & watch history (Domain + Drift Data)
+    ├── embed_demo/               # Manually configurable EmbedProvider demo framework (URL builder, Drift store, WebView)
     └── sync/domain/              # Optional CloudSyncPort (NoOpCloudSyncPort default)
 ```
 
@@ -38,7 +42,7 @@ lib/
 - **Offline-First Local Persistence & Metadata Caching:** Watchlist, watch history, and provider metadata (`MediaCacheEntries`, 2–24h TTL with stale fallback on network failure) live in Drift/SQLite (`AppDatabase`, background isolate).
 - **Provider Separation:** TMDB (`TmdbMetadataRepository`) and AniList (`AniListMetadataRepository`) preserve their own `externalId` and `MetadataProviderId` without merging unrelated titles or assuming interchangeable IDs.
 - **Replaceable Cloud Sync:** `CloudSyncPort` defaults to `NoOpCloudSyncPort`; local features never depend on Supabase.
-- **Metadata vs. Sources:** `MetadataRepository` (TMDB/AniList) is decoupled from `SourceProvider` (Internet Archive/PeerTube) and `PlaybackCoordinator`.
+- **Metadata vs. Sources & Rights Policy:** `MetadataRepository` (TMDB/AniList) is decoupled from `SourceProvider` (Internet Archive/PeerTube), `DefaultPlaybackCoordinator` (ranking, manual switching, loop-free fallback), and `VideoPlayerBackend` (`MediaKitVideoBackend`). `SourceAuthorizationPolicy` enforces explicit public-domain or Creative Commons license checks before any source is offered for playback.
 - **No Secrets in Source Control:** API keys and environment flags are passed at build/run time via `--dart-define` or `--dart-define-from-file`. Note that `--dart-define` values compiled into a client binary are extractable via reverse engineering and must not be treated as confidential secrets; public/commercial builds should proxy privileged API calls through a backend.
 
 ## Setup & Development
@@ -73,3 +77,13 @@ flutter build apk --release --split-per-abi --dart-define=FLIXORA_ENV=release --
 flutter analyze
 flutter test
 ```
+
+## Demo Embed Provider Configuration
+
+Open the **Providers** tab → **Embed Demo** to manually add, edit, enable/disable, or remove `EmbedProvider` entries (stored in Drift's `SourcePreferences` table under `embed_demo.providers.v1`).
+
+- **Movie template placeholders:** `{tmdb_id}` (e.g. `https://example.com/embed/movie/{tmdb_id}`)
+- **TV template placeholders:** `{tmdb_id}`, `{season}`, `{episode}` (e.g. `https://example.com/embed/tv/{tmdb_id}/{season}/{episode}`)
+- **API Feed configuration:** Each provider also supports an HTTPS `apiBaseUrl` and configurable Movie, TV, and Episode feed endpoints (with `{page}` pagination and `GET`/`POST` methods) that extract `tmdb_id` and `quality` only (IMDb fields are ignored).
+- **Provider API Feed Tester:** In **Embed Demo**, test feed endpoints directly to inspect `API Connection Failure`, `Invalid API Response`, or extracted TMDB IDs.
+- Only `https://` templates and API base URLs are accepted, and WebView navigation is restricted to the provider's approved host with JavaScript disabled by default.

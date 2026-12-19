@@ -85,6 +85,11 @@ query ($id: Int) {
     seasonYear
     format
     status
+    studios(isMain: true) {
+      nodes {
+        name
+      }
+    }
     relations {
       edges {
         relationType
@@ -98,6 +103,26 @@ query ($id: Int) {
             native
           }
           coverImage {
+            large
+          }
+        }
+      }
+    }
+    characters(sort: [ROLE, RELEVANCE, ID], perPage: 12) {
+      edges {
+        node {
+          name {
+            full
+          }
+          image {
+            large
+          }
+        }
+        voiceActors(language: JAPANESE, sort: [RELEVANCE, ID]) {
+          name {
+            full
+          }
+          image {
             large
           }
         }
@@ -190,7 +215,7 @@ query ($id: Int) {
       );
     }
 
-    final cacheKey = 'anilist:details:$externalId';
+    final cacheKey = 'anilist:details:v2:$externalId';
     final cached = await cache.getValid(cacheKey);
     if (cached != null) {
       final item = _parseDetailsPayload(cached);
@@ -281,10 +306,7 @@ query ($id: Int) {
     try {
       final resp = await dio.post<dynamic>(
         config.anilistGraphqlUrl,
-        data: <String, Object?>{
-          'query': _pageQuery,
-          'variables': variables,
-        },
+        data: <String, Object?>{'query': _pageQuery, 'variables': variables},
         options: Options(extra: const <String, Object?>{'idempotent': true}),
         cancelToken: cancelToken,
       );

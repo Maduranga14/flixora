@@ -25,7 +25,50 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  fullscreen_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "flixora/window_fullscreen",
+          &flutter::StandardMethodCodec::GetInstance());
+  fullscreen_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "setFullscreen") {
+          const auto* args = std::get_if<bool>(call.arguments());
+          if (args == nullptr) {
+            result->Error("invalid_args", "Expected boolean argument.");
+            return;
+          }
+          SetWindowFullscreen(*args);
+          result->Success(flutter::EncodableValue(is_fullscreen_));
+        } else if (call.method_name() == "isFullscreen") {
+          result->Success(flutter::EncodableValue(is_fullscreen_));
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+  // Apply dark title bar on Windows 10/11 to match Flixora's #090B10 theme.
+  if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    auto set_attr = reinterpret_cast<DwmSetWindowAttributeFn>(
+        GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    if (set_attr != nullptr) {
+      BOOL dark_mode = TRUE;
+      constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+      constexpr DWORD kDwmwaCaptionColor = 35;
+      const COLORREF caption_color = RGB(9, 11, 16);
+      set_attr(GetHandle(), kDwmwaUseImmersiveDarkMode, &dark_mode,
+               sizeof(dark_mode));
+      set_attr(GetHandle(), kDwmwaCaptionColor, &caption_color,
+               sizeof(caption_color));
+    }
+    FreeLibrary(dwm);
+  }
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -39,7 +82,44 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::SetWindowFullscreen(bool fullscreen) {
+  if (fullscreen == is_fullscreen_) {
+    return;
+  }
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+
+  if (fullscreen) {
+    saved_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+    saved_placement_.length = sizeof(WINDOWPLACEMENT);
+    GetWindowPlacement(hwnd, &saved_placement_);
+
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                       &mi)) {
+      SetWindowLongPtr(hwnd, GWL_STYLE, saved_style_ & ~WS_OVERLAPPEDWINDOW);
+      SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                   mi.rcMonitor.right - mi.rcMonitor.left,
+                   mi.rcMonitor.bottom - mi.rcMonitor.top,
+                   SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+      is_fullscreen_ = true;
+    }
+  } else {
+    if (saved_style_ != 0) {
+      SetWindowLongPtr(hwnd, GWL_STYLE, saved_style_);
+    }
+    SetWindowPlacement(hwnd, &saved_placement_);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                     SWP_FRAMECHANGED);
+    is_fullscreen_ = false;
+  }
+}
+
 void FlutterWindow::OnDestroy() {
+  fullscreen_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

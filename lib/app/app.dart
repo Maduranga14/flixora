@@ -4,9 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../features/discovery/presentation/pages/about_page.dart';
 import '../features/discovery/presentation/pages/discovery_page.dart';
 import '../features/discovery/presentation/pages/search_page.dart';
+import '../features/discovery/presentation/pages/watchlist_page.dart';
+import '../features/discovery/presentation/widgets/flixora_top_nav.dart';
+import '../features/discovery/presentation/widgets/media_details_chrome.dart';
+import '../features/playback/presentation/pages/provider_management_page.dart';
 
-/// Root Flixora application with responsive navigation for
-/// Android phones (bottom NavigationBar) and tablets/Windows (NavigationRail).
+/// Root Flixora application with full-width horizontal navigation on desktop
+/// (`>= 600px`, no sidebar) and compact bottom [NavigationBar] on mobile.
 class FlixoraApp extends ConsumerStatefulWidget {
   const FlixoraApp({super.key});
 
@@ -17,78 +21,119 @@ class FlixoraApp extends ConsumerStatefulWidget {
 class _FlixoraAppState extends ConsumerState<FlixoraApp> {
   int _selectedIndex = 0;
 
-  static const List<Widget> _pages = <Widget>[
-    DiscoveryPage(),
-    SearchPage(),
-    AboutPage(),
-  ];
+  void _openCategory(DiscoveryCategory cat) {
+    final target = switch (cat) {
+      DiscoveryCategory.all => 0,
+      DiscoveryCategory.movies => 1,
+      DiscoveryCategory.tv => 2,
+      DiscoveryCategory.anime => 3,
+    };
+    setState(() => _selectedIndex = target);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final desktopPages = <Widget>[
+      DiscoveryPage(
+        category: DiscoveryCategory.all,
+        onOpenSearch: () => setState(() => _selectedIndex = 5),
+        onSelectCategory: _openCategory,
+      ),
+      DiscoveryPage(
+        category: DiscoveryCategory.movies,
+        onOpenSearch: () => setState(() => _selectedIndex = 5),
+      ),
+      DiscoveryPage(
+        category: DiscoveryCategory.tv,
+        onOpenSearch: () => setState(() => _selectedIndex = 5),
+      ),
+      DiscoveryPage(
+        category: DiscoveryCategory.anime,
+        onOpenSearch: () => setState(() => _selectedIndex = 5),
+      ),
+      const WatchlistPage(),
+      const SearchPage(),
+      const ProviderManagementPage(),
+      const AboutPage(),
+    ];
+
+    final mobilePages = <Widget>[
+      DiscoveryPage(
+        category: DiscoveryCategory.all,
+        onOpenSearch: () => setState(() => _selectedIndex = 1),
+      ),
+      const SearchPage(),
+      const WatchlistPage(),
+      const ProviderManagementPage(),
+      const AboutPage(),
+    ];
+
     return MaterialApp(
       title: 'Flixora',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
+        scaffoldBackgroundColor: DetailsColors.background,
+        canvasColor: DetailsColors.background,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.deepPurple,
+          seedColor: DetailsColors.accent,
           brightness: Brightness.dark,
+          surface: DetailsColors.surface,
         ),
         useMaterial3: true,
       ),
       home: LayoutBuilder(
         builder: (context, constraints) {
-          final useRail = constraints.maxWidth >= 600;
-          if (useRail) {
+          final useTopNav = constraints.maxWidth >= 600;
+          if (useTopNav) {
+            final safeIndex = _selectedIndex.clamp(0, desktopPages.length - 1);
             return Scaffold(
-              body: Row(
+              backgroundColor: DetailsColors.background,
+              body: Column(
                 children: [
-                  NavigationRail(
-                    selectedIndex: _selectedIndex,
-                    extended: constraints.maxWidth >= 1000,
-                    onDestinationSelected: (idx) =>
+                  FlixoraTopNav(
+                    selectedIndex: safeIndex,
+                    onSelectIndex: (idx) =>
                         setState(() => _selectedIndex = idx),
-                    destinations: const [
-                      NavigationRailDestination(
-                        icon: Icon(Icons.explore_outlined),
-                        selectedIcon: Icon(Icons.explore),
-                        label: Text('Discover'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.search),
-                        label: Text('Search'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.info_outline),
-                        selectedIcon: Icon(Icons.info),
-                        label: Text('About'),
-                      ),
-                    ],
                   ),
-                  const VerticalDivider(width: 1),
-                  Expanded(child: _pages[_selectedIndex]),
+                  Expanded(child: desktopPages[safeIndex]),
                 ],
               ),
             );
           }
 
+          final mobileIndex = _selectedIndex.clamp(0, mobilePages.length - 1);
           return Scaffold(
-            body: _pages[_selectedIndex],
+            backgroundColor: DetailsColors.background,
+            body: mobilePages[mobileIndex],
             bottomNavigationBar: NavigationBar(
-              selectedIndex: _selectedIndex,
+              backgroundColor: DetailsColors.surface,
+              indicatorColor: DetailsColors.accent.withValues(alpha: 0.22),
+              selectedIndex: mobileIndex,
               onDestinationSelected: (idx) =>
                   setState(() => _selectedIndex = idx),
               destinations: const [
                 NavigationDestination(
-                  icon: Icon(Icons.explore_outlined),
-                  selectedIcon: Icon(Icons.explore),
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home_rounded),
                   label: 'Discover',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.search),
+                  icon: Icon(Icons.search_rounded),
                   label: 'Search',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.info_outline),
-                  selectedIcon: Icon(Icons.info),
+                  icon: Icon(Icons.bookmark_outline_rounded),
+                  selectedIcon: Icon(Icons.bookmark_rounded),
+                  label: 'Watchlist',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.dns_outlined),
+                  selectedIcon: Icon(Icons.dns_rounded),
+                  label: 'Providers',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.info_outline_rounded),
+                  selectedIcon: Icon(Icons.info_rounded),
                   label: 'About',
                 ),
               ],

@@ -15,8 +15,8 @@ class MetadataCacheStore {
     required AppDatabase database,
     required this.logger,
     DateTime Function()? clock,
-  })  : _db = database,
-        _clock = clock ?? (() => DateTime.now().toUtc());
+  }) : _db = database,
+       _clock = clock ?? (() => DateTime.now().toUtc());
 
   final AppDatabase _db;
   final AppLogger logger;
@@ -48,7 +48,9 @@ class MetadataCacheStore {
     final now = _clock();
     try {
       final encoded = jsonEncode(payload);
-      await _db.into(_db.mediaCacheEntries).insert(
+      await _db
+          .into(_db.mediaCacheEntries)
+          .insert(
             MediaCacheEntriesCompanion(
               cacheKey: Value(cacheKey),
               provider: Value(provider.name),
@@ -60,21 +62,26 @@ class MetadataCacheStore {
             mode: InsertMode.insertOrReplace,
           );
     } catch (e, st) {
-      logger.warning('MetadataCache', 'Failed to write cache for $cacheKey', e, st);
+      logger.warning(
+        'MetadataCache',
+        'Failed to write cache for $cacheKey',
+        e,
+        st,
+      );
     }
   }
 
   Future<int> purgeExpired() async {
     final now = _clock();
-    return (_db.delete(_db.mediaCacheEntries)
-          ..where((t) => t.expiresAt.isSmallerOrEqualValue(now)))
-        .go();
+    return (_db.delete(
+      _db.mediaCacheEntries,
+    )..where((t) => t.expiresAt.isSmallerOrEqualValue(now))).go();
   }
 
   Future<MediaCacheEntry?> _getRow(String cacheKey) {
-    return (_db.select(_db.mediaCacheEntries)
-          ..where((t) => t.cacheKey.equals(cacheKey)))
-        .getSingleOrNull();
+    return (_db.select(
+      _db.mediaCacheEntries,
+    )..where((t) => t.cacheKey.equals(cacheKey))).getSingleOrNull();
   }
 
   Map<String, dynamic>? _decodeMap(String raw, String cacheKey) {
