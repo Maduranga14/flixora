@@ -86,6 +86,7 @@ class MovieDetailsView extends ConsumerWidget {
             if (item.provider == MetadataProviderId.tmdb)
               _MovieEmbedActionButton(item: item),
             DetailsWatchlistButton(item: item),
+            DetailsFavouriteButton(item: item),
           ],
         ),
         Center(

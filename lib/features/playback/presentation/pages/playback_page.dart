@@ -6,11 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../../../app/providers.dart';
 import '../../../discovery/domain/media_item.dart';
 import '../../data/media_kit/media_kit_video_backend.dart';
 import '../../domain/playable_source.dart';
 import '../../domain/playback_coordinator.dart';
 import '../../domain/video_player_backend.dart';
+import '../playback_session_tracker.dart';
 import '../providers/playback_providers.dart';
 
 class PlaybackPage extends ConsumerStatefulWidget {
@@ -34,6 +36,7 @@ class PlaybackPage extends ConsumerStatefulWidget {
 class _PlaybackPageState extends ConsumerState<PlaybackPage>
     with WidgetsBindingObserver {
   late final PlaybackCoordinator _coordinator;
+  late final PlaybackSessionTracker _sessionTracker;
   StreamSubscription<PlaybackState>? _stateSub;
 
   PlaybackState _state = const PlaybackState(status: PlaybackStatus.loading);
@@ -48,9 +51,17 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
     // Keep the autoDispose coordinator alive for the full lifetime of PlaybackPage.
     ref.listenManual(playbackCoordinatorProvider, (_, _) {});
     _coordinator = ref.read(playbackCoordinatorProvider);
+    _sessionTracker = PlaybackSessionTracker(
+      libraryRepository: ref.read(libraryRepositoryProvider),
+      item: widget.item,
+      seasonNumber: widget.seasonNumber,
+      episodeNumber: widget.episodeNumber,
+    );
+    unawaited(_sessionTracker.initializeEpoch());
     _stateSub = _coordinator.playbackStateStream.listen((next) {
       if (!mounted) return;
       setState(() => _state = next);
+      unawaited(_sessionTracker.onStateUpdate(next));
     });
     unawaited(_startLoad());
   }
@@ -90,6 +101,7 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
 
   @override
   void dispose() {
+    unawaited(_sessionTracker.flushOnExit(_state));
     WidgetsBinding.instance.removeObserver(this);
     if (_isFullscreen) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));

@@ -57,7 +57,7 @@ class StructuredAppLogger implements AppLogger {
   final void Function(LogEntry entry)? sink;
 
   static final RegExp _secretQueryPattern = RegExp(
-    r'(api_key|apikey|token|access_token|refresh_token|authorization|password|secret)=([^&\s]+)',
+    r'(api_key|apikey|anon_key|anonkey|supabase_key|service_role|token|access_token|refresh_token|authorization|password|secret)=([^&\s]+)',
     caseSensitive: false,
   );
 
@@ -67,11 +67,15 @@ class StructuredAppLogger implements AppLogger {
   );
 
   static final RegExp _jsonSecretPattern = RegExp(
-    r'("(?:api_key|apikey|token|access_token|refresh_token|authorization|password|secret)"\s*:\s*")([^"]*)(")',
+    r'("(?:api_key|apikey|anon_key|anonKey|supabase_key|service_role|token|access_token|refresh_token|authorization|password|secret)"\s*:\s*")([^"]*)(")',
     caseSensitive: false,
   );
 
-  /// Redacts sensitive query parameters, auth headers, and JSON fields.
+  static final RegExp _jwtOrSupabaseKeyPattern = RegExp(
+    r'\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|sb_(?:publishable|secret)_[A-Za-z0-9_-]+)\b',
+  );
+
+  /// Redacts sensitive query parameters, auth headers, JSON fields, and JWTs.
   static String redact(String input) {
     var output = input.replaceAllMapped(
       _secretQueryPattern,
@@ -87,6 +91,7 @@ class StructuredAppLogger implements AppLogger {
       _jsonSecretPattern,
       (m) => '${m.group(1)}***${m.group(3)}',
     );
+    output = output.replaceAll(_jwtOrSupabaseKeyPattern, '***');
     return output;
   }
 

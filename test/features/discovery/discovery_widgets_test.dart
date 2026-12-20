@@ -210,6 +210,9 @@ void main() {
             watchlistStreamProvider.overrideWith(
               (ref) => Stream.value(const <WatchlistItem>[]),
             ),
+            favouritesStreamProvider.overrideWith(
+              (ref) => Stream.value(const <FavouriteItem>[]),
+            ),
             anilistMetadataRepositoryProvider.overrideWithValue(
               _FakeMetadataRepository(MetadataProviderId.anilist, [
                 sampleAnime,
@@ -259,6 +262,9 @@ void main() {
             watchlistStreamProvider.overrideWith(
               (ref) => Stream.value(const <WatchlistItem>[]),
             ),
+            favouritesStreamProvider.overrideWith(
+              (ref) => Stream.value(const <FavouriteItem>[]),
+            ),
             tmdbMetadataRepositoryProvider.overrideWithValue(
               _FakeMetadataRepository(MetadataProviderId.tmdb, [sampleMovie]),
             ),
@@ -304,6 +310,9 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           watchlistStreamProvider.overrideWith(
             (ref) => Stream.value(const <WatchlistItem>[]),
+          ),
+          favouritesStreamProvider.overrideWith(
+            (ref) => Stream.value(const <FavouriteItem>[]),
           ),
           tmdbMetadataRepositoryProvider.overrideWithValue(
             _FakeMetadataRepository(MetadataProviderId.tmdb, [sampleTv]),

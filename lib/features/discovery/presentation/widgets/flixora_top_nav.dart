@@ -8,13 +8,15 @@ class FlixoraTopNav extends StatelessWidget {
     super.key,
     required this.selectedIndex,
     required this.onSelectIndex,
+    this.isAuthenticated = false,
   });
 
   /// Indices:
   /// 0 = Discover, 1 = Movies, 2 = TV Shows, 3 = Anime,
-  /// 4 = Watchlist, 5 = Search, 6 = Providers, 7 = About.
+  /// 4 = Watchlist, 5 = Search, 6 = Providers, 7 = About, 8 = Account.
   final int selectedIndex;
   final ValueChanged<int> onSelectIndex;
+  final bool isAuthenticated;
 
   @override
   Widget build(BuildContext context) {
@@ -123,6 +125,15 @@ class FlixoraTopNav extends StatelessWidget {
             icon: Icons.info_outline_rounded,
             selected: selectedIndex == 7,
             onTap: () => onSelectIndex(7),
+          ),
+          const SizedBox(width: 4),
+          _NavIconAction(
+            tooltip: isAuthenticated ? 'Account (Signed In)' : 'Account (Guest)',
+            icon: isAuthenticated
+                ? Icons.person_rounded
+                : Icons.person_outline_rounded,
+            selected: selectedIndex == 8,
+            onTap: () => onSelectIndex(8),
           ),
         ],
       ),

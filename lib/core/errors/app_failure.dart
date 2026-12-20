@@ -59,6 +59,14 @@ final class ValidationFailure extends AppFailure {
   });
 }
 
+final class AuthFailure extends AppFailure {
+  const AuthFailure({
+    required super.message,
+    super.code,
+    super.cause,
+  });
+}
+
 final class UnexpectedFailure extends AppFailure {
   const UnexpectedFailure({
     required super.message,

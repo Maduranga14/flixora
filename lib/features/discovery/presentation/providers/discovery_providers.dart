@@ -61,6 +61,18 @@ final watchHistoryStreamProvider = StreamProvider<List<WatchHistoryItem>>((
   return ref.watch(libraryRepositoryProvider).watchHistory();
 });
 
+final watchHistoryEventsStreamProvider =
+    StreamProvider<List<WatchHistoryEvent>>((ref) {
+      return ref.watch(libraryRepositoryProvider).watchHistoryEvents();
+    });
+
+final accountPreferencesProvider = FutureProvider<Map<String, dynamic>>((
+  ref,
+) async {
+  final res = await ref.watch(libraryRepositoryProvider).getAccountPreferences();
+  return res.valueOrNull ?? const <String, dynamic>{};
+});
+
 final discoveryFeedProvider = FutureProvider.autoDispose<DiscoveryFeedState>((
   ref,
 ) async {

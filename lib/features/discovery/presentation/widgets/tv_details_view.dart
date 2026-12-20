@@ -86,6 +86,7 @@ class TvDetailsView extends ConsumerWidget {
               },
             ),
             DetailsWatchlistButton(item: item),
+            DetailsFavouriteButton(item: item),
           ],
         ),
         Center(

@@ -4,8 +4,11 @@ import '../../../../core/errors/result.dart';
 import '../../../../shared/widgets/loading_placeholder.dart';
 import '../../../../shared/widgets/media_poster.dart';
 import '../../../library/domain/library_models.dart';
+import '../../../library/domain/playback_progress_policy.dart';
+import '../../../playback/presentation/pages/playback_page.dart';
 import '../../domain/media_item.dart';
 import '../pages/media_details_page.dart';
+import '../pages/watchlist_page.dart';
 import 'media_details_chrome.dart';
 
 /// Horizontal discovery rail with hover-animated poster cards and View All.
@@ -159,20 +162,44 @@ class HomeRailSkeleton extends StatelessWidget {
 
 /// Real Continue Watching rail backed by Drift [WatchHistoryItem]s.
 class ContinueWatchingRail extends StatelessWidget {
-  const ContinueWatchingRail({super.key, required this.items});
+  const ContinueWatchingRail({
+    super.key,
+    required this.items,
+    this.onViewHistory,
+  });
 
   final List<WatchHistoryItem> items;
+  final VoidCallback? onViewHistory;
+
+  static String formatDurationCompact(int totalSeconds) {
+    if (totalSeconds <= 0) return '0m';
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    if (hours > 0) {
+      return minutes > 0 ? '${hours}h ${minutes}m' : '${hours}h';
+    }
+    if (minutes > 0) return '${minutes}m';
+    return '${totalSeconds}s';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final active = items
-        .where((i) => !i.completed && i.positionSeconds > 0)
-        .toList();
-    if (active.isEmpty) return const SizedBox.shrink();
-
+    final active = items.where(shouldShowInContinueWatching).toList();
     final isDesktop = MediaQuery.sizeOf(context).width >= 860;
     final horizontalPad = isDesktop ? 32.0 : 16.0;
     final theme = Theme.of(context);
+
+    void openHistory() {
+      if (onViewHistory != null) {
+        onViewHistory!();
+        return;
+      }
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const WatchlistPage(initialTab: LibraryTab.history),
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.only(top: 24),
@@ -181,100 +208,201 @@ class ContinueWatchingRail extends StatelessWidget {
         children: [
           Padding(
             padding: EdgeInsets.symmetric(horizontal: horizontalPad),
-            child: const DetailsSectionTitle(title: 'Continue Watching'),
+            child: DetailsSectionTitle(
+              title: 'Continue Watching',
+              trailing: TextButton(
+                onPressed: openHistory,
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFB5A3FF),
+                ),
+                child: const Text('View History'),
+              ),
+            ),
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            height: 112,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
+          if (active.isEmpty)
+            Padding(
               padding: EdgeInsets.symmetric(horizontal: horizontalPad),
-              itemCount: active.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 14),
-              itemBuilder: (context, index) {
-                final entry = active[index];
-                final progress = entry.durationSeconds > 0
-                    ? (entry.positionSeconds / entry.durationSeconds).clamp(
-                        0.0,
-                        1.0,
-                      )
-                    : 0.0;
-                final episodeLabel =
-                    (entry.seasonNumber != null && entry.episodeNumber != null)
-                    ? 'S${entry.seasonNumber} E${entry.episodeNumber}'
-                    : entry.mediaType.name.toUpperCase();
-
-                return InkWell(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: DetailsColors.surface,
                   borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => MediaDetailsPage(
-                          initialItem: MediaItem(
-                            externalId: entry.externalId,
-                            provider: entry.provider,
-                            mediaType: entry.mediaType,
-                            title: entry.title,
+                  border: Border.all(color: DetailsColors.border),
+                ),
+                child: const Text(
+                  'No unfinished titles right now. Start watching a movie, series, or anime to resume here.',
+                  style: TextStyle(
+                    color: DetailsColors.secondaryText,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            )
+          else
+            SizedBox(
+              height: 128,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+                itemCount: active.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 14),
+                itemBuilder: (context, index) {
+                  final entry = active[index];
+                  final hasDuration = entry.durationSeconds > 0;
+                  final progress = hasDuration
+                      ? (entry.positionSeconds / entry.durationSeconds).clamp(
+                          0.0,
+                          1.0,
+                        )
+                      : 0.0;
+                  final percentLabel = hasDuration
+                      ? '${(progress * 100).round()}%'
+                      : null;
+                  final durationLabel = hasDuration
+                      ? '${formatDurationCompact(entry.positionSeconds)} / '
+                          '${formatDurationCompact(entry.durationSeconds)} • '
+                          '${formatDurationCompact((entry.durationSeconds - entry.positionSeconds).clamp(0, entry.durationSeconds))} left'
+                      : '${formatDurationCompact(entry.positionSeconds)} watched';
+                  final episodeLabel =
+                      (entry.seasonNumber != null &&
+                          entry.episodeNumber != null)
+                      ? 'S${entry.seasonNumber} E${entry.episodeNumber}'
+                      : entry.mediaType.name.toUpperCase();
+                  final mediaItem = MediaItem(
+                    externalId: entry.externalId,
+                    provider: entry.provider,
+                    mediaType: entry.mediaType,
+                    title: entry.title,
+                  );
+
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PlaybackPage(
+                            item: mediaItem,
+                            seasonNumber: entry.seasonNumber,
+                            episodeNumber: entry.episodeNumber,
+                            startPosition: Duration(
+                              seconds: entry.positionSeconds,
+                            ),
                           ),
                         ),
+                      );
+                    },
+                    child: Container(
+                      width: 280,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: DetailsColors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: DetailsColors.border),
                       ),
-                    );
-                  },
-                  child: Container(
-                    width: 260,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: DetailsColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: DetailsColors.border),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                entry.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  color: DetailsColors.primaryText,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  entry.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    color: DetailsColors.primaryText,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Details',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 28,
+                                  minHeight: 28,
+                                ),
+                                onPressed: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          MediaDetailsPage(initialItem: mediaItem),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.info_outline_rounded,
+                                  color: DetailsColors.secondaryText,
+                                  size: 18,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.play_circle_filled_rounded,
+                                color: DetailsColors.accent,
+                                size: 22,
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                episodeLabel,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: DetailsColors.secondaryText,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
+                              if (percentLabel != null) ...[
+                                const Text(
+                                  ' • ',
+                                  style: TextStyle(
+                                    color: DetailsColors.secondaryText,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                Text(
+                                  percentLabel,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: const Color(0xFFB5A3FF),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Text(
+                            durationLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: DetailsColors.secondaryText,
+                              fontSize: 11,
                             ),
-                            const SizedBox(width: 8),
-                            const Icon(
-                              Icons.play_circle_filled_rounded,
+                          ),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 4,
                               color: DetailsColors.accent,
-                              size: 22,
+                              backgroundColor: DetailsColors.secondarySurface,
                             ),
-                          ],
-                        ),
-                        Text(
-                          episodeLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: DetailsColors.secondaryText,
                           ),
-                        ),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 4,
-                            color: DetailsColors.accent,
-                            backgroundColor: DetailsColors.secondarySurface,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
         ],
       ),
     );

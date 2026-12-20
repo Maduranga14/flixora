@@ -79,6 +79,7 @@ class AnimeDetailsView extends StatelessWidget {
               },
             ),
             DetailsWatchlistButton(item: item),
+            DetailsFavouriteButton(item: item),
           ],
         ),
         Center(

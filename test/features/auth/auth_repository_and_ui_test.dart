@@ -1,0 +1,581 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flixora/app/providers.dart';
+import 'package:flixora/core/config/app_config.dart';
+import 'package:flixora/core/config/supabase_bootstrap.dart';
+import 'package:flixora/core/database/app_database.dart' hide WatchHistoryEvent;
+import 'package:flixora/core/errors/app_failure.dart';
+import 'package:flixora/core/logging/app_logger.dart';
+import 'package:flixora/features/auth/data/auth_fetch_diagnostics.dart';
+import 'package:flixora/features/auth/data/guest_only_auth_repository.dart';
+import 'package:flixora/features/auth/data/supabase_auth_repository.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' as http_testing;
+import 'package:flixora/features/auth/domain/auth_models.dart';
+import 'package:flixora/features/auth/presentation/pages/account_page.dart';
+import 'package:flixora/features/auth/presentation/providers/auth_providers.dart';
+import 'package:flixora/features/library/domain/library_models.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' as sb;
+
+class _FakeGoTrueClient implements sb.GoTrueClient {
+  _FakeGoTrueClient({this.initialSession});
+
+  sb.Session? initialSession;
+  final StreamController<sb.AuthState> _controller =
+      StreamController<sb.AuthState>.broadcast();
+
+  Object? nextError;
+  String? lastResetEmail;
+  bool signOutCalled = false;
+
+  static sb.User makeUser({
+    required String id,
+    required String email,
+    String? displayName,
+  }) {
+    return sb.User(
+      id: id,
+      appMetadata: const {'role': 'user'},
+      userMetadata: displayName != null ? {'display_name': displayName} : null,
+      aud: 'authenticated',
+      email: email,
+      createdAt: '2026-12-19T00:00:00Z',
+    );
+  }
+
+  static sb.Session makeSession(sb.User user) {
+    return sb.Session(
+      accessToken: 'fake-jwt-access-token',
+      tokenType: 'bearer',
+      user: user,
+    );
+  }
+
+  void emitAuthEvent(sb.AuthChangeEvent event, sb.Session? session) {
+    initialSession = session;
+    _controller.add(sb.AuthState(event, session));
+  }
+
+  @override
+  sb.Session? get currentSession => initialSession;
+
+  @override
+  Stream<sb.AuthState> get onAuthStateChange => _controller.stream;
+
+  @override
+  Future<sb.AuthResponse> signInWithPassword({
+    String? email,
+    String? phone,
+    required String password,
+    String? captchaToken,
+  }) async {
+    if (nextError != null) throw nextError!;
+    final user = makeUser(
+      id: 'user-uuid-123',
+      email: email ?? 'user@flixora.test',
+      displayName: 'Flixora User',
+    );
+    final session = makeSession(user);
+    initialSession = session;
+    _controller.add(sb.AuthState(sb.AuthChangeEvent.signedIn, session));
+    return sb.AuthResponse(session: session, user: user);
+  }
+
+  @override
+  Future<sb.AuthResponse> signUp({
+    String? email,
+    String? phone,
+    required String password,
+    String? emailRedirectTo,
+    Map<String, dynamic>? data,
+    String? captchaToken,
+    sb.OtpChannel channel = sb.OtpChannel.sms,
+  }) async {
+    if (nextError != null) throw nextError!;
+    final user = makeUser(
+      id: 'new-user-uuid-456',
+      email: email ?? 'new@flixora.test',
+      displayName: data?['display_name']?.toString(),
+    );
+    final session = makeSession(user);
+    initialSession = session;
+    _controller.add(sb.AuthState(sb.AuthChangeEvent.signedIn, session));
+    return sb.AuthResponse(session: session, user: user);
+  }
+
+  @override
+  Future<void> signOut({
+    sb.SignOutScope scope = sb.SignOutScope.local,
+  }) async {
+    signOutCalled = true;
+    if (nextError != null) throw nextError!;
+    initialSession = null;
+    _controller.add(const sb.AuthState(sb.AuthChangeEvent.signedOut, null));
+  }
+
+  @override
+  Future<void> resetPasswordForEmail(
+    String email, {
+    String? redirectTo,
+    String? captchaToken,
+  }) async {
+    if (nextError != null) throw nextError!;
+    lastResetEmail = email;
+  }
+
+  Future<void> close() => _controller.close();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  group('GuestOnlyAuthRepository', () {
+    test('operates in guest mode and rejects cloud auth operations safely',
+        () async {
+      const repo = GuestOnlyAuthRepository();
+      expect(repo.isCloudAuthAvailable, isFalse);
+      expect(repo.currentAccount.isGuest, isTrue);
+      expect(repo.currentAccount.id, kGuestAccountId);
+      expect(await repo.watchAuthState().first, const AuthAccount.guest());
+
+      final signInRes = await repo.signInWithEmail(
+        email: 'a@b.com',
+        password: 'password123',
+      );
+      expect(signInRes.isFailure, isTrue);
+      expect(signInRes.failureOrNull, isA<AuthFailure>());
+
+      final signOutRes = await repo.signOut();
+      expect(signOutRes.isSuccess, isTrue);
+    });
+  });
+
+  group('SupabaseAuthRepository', () {
+    late _FakeGoTrueClient fakeClient;
+    late List<LogEntry> logs;
+    late SupabaseAuthRepository repo;
+
+    setUp(() {
+      fakeClient = _FakeGoTrueClient();
+      logs = <LogEntry>[];
+      repo = SupabaseAuthRepository(
+        authClient: fakeClient,
+        logger: StructuredAppLogger(verbose: true, sink: logs.add),
+      );
+    });
+
+    tearDown(() async {
+      await repo.dispose();
+      await fakeClient.close();
+    });
+
+    test('restores existing authenticated session on startup', () async {
+      final restoredUser = _FakeGoTrueClient.makeUser(
+        id: 'restored-user-1',
+        email: 'restored@flixora.test',
+        displayName: 'Restored',
+      );
+      final clientWithSession = _FakeGoTrueClient(
+        initialSession: _FakeGoTrueClient.makeSession(restoredUser),
+      );
+      final restoredRepo = SupabaseAuthRepository(
+        authClient: clientWithSession,
+        logger: StructuredAppLogger(verbose: false),
+      );
+
+      expect(restoredRepo.currentAccount.isGuest, isFalse);
+      expect(restoredRepo.currentAccount.id, 'restored-user-1');
+      expect(restoredRepo.currentAccount.email, 'restored@flixora.test');
+      expect(restoredRepo.currentAccount.displayName, 'Restored');
+
+      await restoredRepo.dispose();
+      await clientWithSession.close();
+    });
+
+    test('signs in, signs up, resets password, and signs out cleanly',
+        () async {
+      final emitted = <AuthAccount>[];
+      final sub = repo.watchAuthState().listen(emitted.add);
+
+      final signInRes = await repo.signInWithEmail(
+        email: 'user@flixora.test',
+        password: 'super_secret_password',
+      );
+      expect(signInRes.isSuccess, isTrue);
+      expect(signInRes.valueOrNull?.id, 'user-uuid-123');
+
+      final signUpRes = await repo.signUpWithEmail(
+        email: 'new@flixora.test',
+        password: 'super_secret_password',
+        displayName: 'New Viewer',
+      );
+      expect(signUpRes.isSuccess, isTrue);
+      expect(signUpRes.valueOrNull?.id, 'new-user-uuid-456');
+      expect(signUpRes.valueOrNull?.displayName, 'New Viewer');
+
+      final resetRes =
+          await repo.sendPasswordResetEmail(email: 'user@flixora.test');
+      expect(resetRes.isSuccess, isTrue);
+      expect(fakeClient.lastResetEmail, 'user@flixora.test');
+
+      final signOutRes = await repo.signOut();
+      expect(signOutRes.isSuccess, isTrue);
+      expect(fakeClient.signOutCalled, isTrue);
+      expect(repo.currentAccount.isGuest, isTrue);
+
+      await Future<void>.delayed(Duration.zero);
+      expect(emitted.last.isGuest, isTrue);
+      // Verify passwords/tokens are never logged.
+      for (final entry in logs) {
+        expect(entry.message, isNot(contains('super_secret_password')));
+        expect(entry.message, isNot(contains('fake-jwt-access-token')));
+      }
+      await sub.cancel();
+    });
+
+    test('maps invalid credentials and network errors without exposing raw internals',
+        () async {
+      fakeClient.nextError = const sb.AuthApiException(
+        'Invalid login credentials (internal debug detail)',
+        code: 'invalid_credentials',
+      );
+      final badCreds = await repo.signInWithEmail(
+        email: 'user@flixora.test',
+        password: 'wrongpassword',
+      );
+      expect(badCreds.failureOrNull, isA<AuthFailure>());
+      expect(badCreds.failureOrNull?.message, 'Invalid email or password.');
+
+      fakeClient.nextError = const SocketException('Connection refused');
+      final netErr = await repo.signInWithEmail(
+        email: 'user@flixora.test',
+        password: 'password123',
+      );
+      expect(netErr.failureOrNull, isA<NetworkFailure>());
+      expect(
+        (netErr.failureOrNull! as NetworkFailure).isRetryable,
+        isTrue,
+      );
+
+      // AuthRetryableFetchException (gotrue network/TLS failure)
+      fakeClient.nextError = sb.AuthRetryableFetchException(
+        message: 'ClientException: Failed host lookup for user@flixora.test',
+      );
+      final retryableErr = await repo.signUpWithEmail(
+        email: 'user@flixora.test',
+        password: 'password123',
+      );
+      expect(retryableErr.failureOrNull, isA<NetworkFailure>());
+      expect(
+        retryableErr.failureOrNull?.message,
+        contains('Unable to reach the authentication server'),
+      );
+
+      // signup_disabled
+      fakeClient.nextError = const sb.AuthApiException(
+        'Signups not allowed for this instance',
+        statusCode: '422',
+        code: 'signup_disabled',
+      );
+      final disabledErr = await repo.signUpWithEmail(
+        email: 'user@flixora.test',
+        password: 'password123',
+      );
+      expect(
+        disabledErr.failureOrNull?.message,
+        contains('Email registration is currently disabled'),
+      );
+
+      // unexpected_failure / 500 (e.g., DB trigger or SMTP error)
+      fakeClient.nextError = const sb.AuthApiException(
+        'Database error saving new user',
+        statusCode: '500',
+        code: 'unexpected_failure',
+      );
+      final serverErr = await repo.signUpWithEmail(
+        email: 'user@flixora.test',
+        password: 'password123',
+      );
+      expect(
+        serverErr.failureOrNull?.message,
+        contains(
+          'Server error while creating account (HTTP 500: Database error saving new user)',
+        ),
+      );
+
+      // AuthRetryableFetchException with HTTP 500 JSON body (e.g., DB trigger or SMTP error)
+      fakeClient.nextError = sb.AuthRetryableFetchException(
+        message:
+            '{"code":500,"error_code":"unexpected_failure","msg":"Database error saving new user"}',
+        statusCode: '500',
+      );
+      final retryable500 = await repo.signUpWithEmail(
+        email: 'user@flixora.test',
+        password: 'password123',
+      );
+      expect(retryable500.failureOrNull, isA<AuthFailure>());
+      expect(
+        retryable500.failureOrNull?.message,
+        contains('Server error while creating account (HTTP 500: Database error saving new user)'),
+      );
+
+      // Verify logs never leak email addresses.
+      for (final entry in logs) {
+        expect(entry.message, isNot(contains('user@flixora.test')));
+      }
+    });
+
+    test('classifies DNS, socket, TLS, certificate, timeout, and sanitizes DiagnosticHttpClient errors',
+        () async {
+      expect(
+        AuthFetchDiagnosticsClassifier.classify(
+          const SocketException('Failed host lookup: example.supabase.co'),
+        ),
+        AuthNetworkErrorCategory.dns,
+      );
+      expect(
+        AuthFetchDiagnosticsClassifier.classify(
+          const SocketException('Connection refused'),
+        ),
+        AuthNetworkErrorCategory.socketConnection,
+      );
+      expect(
+        AuthFetchDiagnosticsClassifier.classify(
+          const HandshakeException('Handshake error in client'),
+        ),
+        AuthNetworkErrorCategory.tlsHandshake,
+      );
+      expect(
+        AuthFetchDiagnosticsClassifier.classify(
+          const CertificateException('CERTIFICATE_VERIFY_FAILED'),
+        ),
+        AuthNetworkErrorCategory.certificateValidation,
+      );
+      expect(
+        AuthFetchDiagnosticsClassifier.classify(
+          TimeoutException('Request timed out'),
+        ),
+        AuthNetworkErrorCategory.timeout,
+      );
+
+      // DiagnosticHttpClient captures and sanitizes underlying error + stack trace
+      DiagnosticHttpClient.clearLatest();
+      final client = DiagnosticHttpClient(
+        http_testing.MockClient((_) async {
+          throw const HandshakeException(
+            'TLS failed for user@flixora.test apikey=sb_publishable_secret123',
+          );
+        }),
+      );
+      await expectLater(
+        client.get(Uri.parse('https://example.supabase.co/auth/v1/signup')),
+        throwsA(isA<HandshakeException>()),
+      );
+      final captured = DiagnosticHttpClient.latestDiagnostic;
+      expect(captured, isNotNull);
+      expect(captured!.category, AuthNetworkErrorCategory.tlsHandshake);
+      expect(captured.exceptionType, 'HandshakeException');
+      expect(captured.sanitizedMessage, isNot(contains('user@flixora.test')));
+      expect(
+        captured.sanitizedMessage,
+        isNot(contains('sb_publishable_secret123')),
+      );
+      expect(captured.stackTraceSummary, isNotNull);
+    });
+
+    test('constructs valid Auth signup and PostgREST URLs from normalized SUPABASE_URL',
+        () async {
+      final requestedUrls = <Uri>[];
+      final mockHttp = DiagnosticHttpClient(
+        http_testing.MockClient((request) async {
+          requestedUrls.add(request.url);
+          if (request.url.path.endsWith('/auth/v1/signup')) {
+            return http.Response(
+              jsonEncode({
+                'user': {
+                  'id': 'u-1',
+                  'aud': 'authenticated',
+                  'email': 'viewer@flixora.test',
+                  'app_metadata': {'role': 'user'},
+                  'created_at': '2026-12-19T00:00:00Z',
+                },
+                'session': null,
+              }),
+              200,
+              request: request,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response(
+            '[]',
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      final normalized = AppConfig.normalizeSupabaseUrl(
+        'https://https//example.supabase.co/rest/v1/',
+      );
+      final client = sb.SupabaseClient(
+        normalized,
+        'sb_publishable_test_key',
+        httpClient: mockHttp,
+        authOptions: const sb.AuthClientOptions(
+          autoRefreshToken: false,
+          authFlowType: sb.AuthFlowType.implicit,
+        ),
+      );
+      addTearDown(client.dispose);
+
+      await client.auth.signUp(
+        email: 'viewer@flixora.test',
+        password: 'password123',
+      );
+      await client.from('watchlist').select();
+
+      expect(requestedUrls, hasLength(2));
+      expect(
+        '${requestedUrls[0].scheme}://${requestedUrls[0].authority}${requestedUrls[0].path}',
+        'https://example.supabase.co/auth/v1/signup',
+      );
+      expect(
+        '${requestedUrls[1].scheme}://${requestedUrls[1].authority}${requestedUrls[1].path}',
+        'https://example.supabase.co/rest/v1/watchlist',
+      );
+    });
+  });
+
+  group('Riverpod authState & activeAccountIdProvider', () {
+    test('falls back to guest when Supabase is unavailable', () {
+      final container = ProviderContainer(
+        overrides: [
+          supabaseBootstrapStatusProvider.overrideWithValue(
+            const SupabaseBootstrapStatus(initialized: false, configured: false),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      expect(container.read(authRepositoryProvider),
+          isA<GuestOnlyAuthRepository>());
+      // Keep activeAccountIdProvider subscribed just like UI widgets do.
+      final sub = container.listen(activeAccountIdProvider, (_, _) {});
+      addTearDown(sub.close);
+
+      expect(container.read(activeAccountIdProvider), kGuestAccountId);
+    });
+
+    test('updates activeAccountIdProvider across sign-in and sign-out',
+        () async {
+      final fakeClient = _FakeGoTrueClient();
+      final db = AppDatabase(NativeDatabase.memory());
+      final repo = SupabaseAuthRepository(
+        authClient: fakeClient,
+        logger: StructuredAppLogger(verbose: false),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          authRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await repo.dispose();
+        await fakeClient.close();
+        await db.close();
+      });
+
+      // Keep activeAccountIdProvider subscribed just like UI widgets do.
+      final sub = container.listen(activeAccountIdProvider, (_, _) {});
+      addTearDown(sub.close);
+
+      expect(container.read(activeAccountIdProvider), kGuestAccountId);
+
+      await container.read(authControllerProvider.notifier).signIn(
+            email: 'user@flixora.test',
+            password: 'password123',
+          );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(activeAccountIdProvider), 'user-uuid-123');
+
+      await container.read(authControllerProvider.notifier).signOut();
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(activeAccountIdProvider), kGuestAccountId);
+    });
+  });
+
+  group('AccountPage UI', () {
+    testWidgets('shows guest auth form, validates input, and signs in & out',
+        (tester) async {
+      final fakeClient = _FakeGoTrueClient();
+      final db = AppDatabase(NativeDatabase.memory());
+      final repo = SupabaseAuthRepository(
+        authClient: fakeClient,
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(() async {
+        await repo.dispose();
+        await fakeClient.close();
+        await db.close();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            authRepositoryProvider.overrideWithValue(repo),
+          ],
+          child: const MaterialApp(home: AccountPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Guest Mode'), findsOneWidget);
+      expect(find.text('Sign In'), findsWidgets);
+
+      // Submit empty form -> validation errors appear.
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
+      await tester.pump();
+      expect(find.text('Enter a valid email address'), findsOneWidget);
+
+      // Fill valid credentials and sign in.
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Email'),
+        'user@flixora.test',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Password'),
+        'password123',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Account Details'), findsOneWidget);
+      expect(find.text('user@flixora.test'), findsWidgets);
+
+      // Tap Sign Out -> confirmation dialog -> confirm.
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Sign Out'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Sign out of this account'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign Out'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Guest Mode'), findsOneWidget);
+      expect(fakeClient.signOutCalled, isTrue);
+    });
+  });
+}

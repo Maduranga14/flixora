@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../features/auth/presentation/pages/account_page.dart';
+import '../features/auth/presentation/providers/auth_providers.dart';
 import '../features/discovery/presentation/pages/about_page.dart';
 import '../features/discovery/presentation/pages/discovery_page.dart';
 import '../features/discovery/presentation/pages/search_page.dart';
 import '../features/discovery/presentation/pages/watchlist_page.dart';
 import '../features/discovery/presentation/widgets/flixora_top_nav.dart';
 import '../features/discovery/presentation/widgets/media_details_chrome.dart';
+import '../features/library/domain/library_models.dart';
 import '../features/playback/presentation/pages/provider_management_page.dart';
+import 'providers.dart';
 
 /// Root Flixora application with full-width horizontal navigation on desktop
 /// (`>= 600px`, no sidebar) and compact bottom [NavigationBar] on mobile.
@@ -18,8 +22,41 @@ class FlixoraApp extends ConsumerStatefulWidget {
   ConsumerState<FlixoraApp> createState() => _FlixoraAppState();
 }
 
-class _FlixoraAppState extends ConsumerState<FlixoraApp> {
+class _FlixoraAppState extends ConsumerState<FlixoraApp>
+    with WidgetsBindingObserver {
   int _selectedIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _triggerSyncIfAuthenticated();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _triggerSyncIfAuthenticated();
+    }
+  }
+
+  void _triggerSyncIfAuthenticated() {
+    if (!mounted) return;
+    final accountId = ref.read(activeAccountIdProvider);
+    if (accountId == kGuestAccountId) return;
+    final port = ref.read(cloudSyncPortProvider);
+    if (port.isEnabled) {
+      port.scheduleDebouncedSync();
+    }
+  }
 
   void _openCategory(DiscoveryCategory cat) {
     final target = switch (cat) {
@@ -33,6 +70,15 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(connectivitySyncObserverProvider);
+    ref.listen<String>(activeAccountIdProvider, (prev, next) {
+      if (next != kGuestAccountId && next != prev) {
+        _triggerSyncIfAuthenticated();
+      }
+    });
+
+    final currentAccount = ref.watch(currentAuthAccountProvider);
+
     final desktopPages = <Widget>[
       DiscoveryPage(
         category: DiscoveryCategory.all,
@@ -55,6 +101,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp> {
       const SearchPage(),
       const ProviderManagementPage(),
       const AboutPage(),
+      const AccountPage(),
     ];
 
     final mobilePages = <Widget>[
@@ -65,7 +112,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp> {
       const SearchPage(),
       const WatchlistPage(),
       const ProviderManagementPage(),
-      const AboutPage(),
+      const AccountPage(),
     ];
 
     return MaterialApp(
@@ -92,6 +139,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp> {
                 children: [
                   FlixoraTopNav(
                     selectedIndex: safeIndex,
+                    isAuthenticated: !currentAccount.isGuest,
                     onSelectIndex: (idx) =>
                         setState(() => _selectedIndex = idx),
                   ),
@@ -132,9 +180,9 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp> {
                   label: 'Providers',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.info_outline_rounded),
-                  selectedIcon: Icon(Icons.info_rounded),
-                  label: 'About',
+                  icon: Icon(Icons.person_outline_rounded),
+                  selectedIcon: Icon(Icons.person_rounded),
+                  label: 'Account',
                 ),
               ],
             ),

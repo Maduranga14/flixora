@@ -22,6 +22,10 @@ final watchlistStreamProvider = StreamProvider<List<WatchlistItem>>((ref) {
   return ref.watch(libraryRepositoryProvider).watchWatchlist();
 });
 
+final favouritesStreamProvider = StreamProvider<List<FavouriteItem>>((ref) {
+  return ref.watch(libraryRepositoryProvider).watchFavourites();
+});
+
 /// Cinematic hero section shared across Movie, TV, and Anime details pages.
 class DetailsHeroSection extends StatelessWidget {
   const DetailsHeroSection({
@@ -568,6 +572,66 @@ class DetailsWatchlistButton extends ConsumerWidget {
         color: isSaved ? const Color(0xFFB5A3FF) : DetailsColors.primaryText,
       ),
       label: Text(isSaved ? 'In Watchlist' : 'Watchlist'),
+    );
+  }
+}
+
+/// Drift-backed Favourite toggle button shared across all 3 details pages.
+class DetailsFavouriteButton extends ConsumerWidget {
+  const DetailsFavouriteButton({super.key, required this.item});
+
+  final MediaItem item;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final favouritesAsync = ref.watch(favouritesStreamProvider);
+    final entries = favouritesAsync.value ?? const <FavouriteItem>[];
+    final isFav = entries.any(
+      (e) =>
+          e.id == item.compositeId ||
+          (e.provider == item.provider &&
+              e.mediaType == item.mediaType &&
+              e.externalId == item.externalId),
+    );
+
+    return OutlinedButton.icon(
+      onPressed: () async {
+        final repo = ref.read(libraryRepositoryProvider);
+        if (isFav) {
+          await repo.removeFavouriteItem(item.compositeId);
+        } else {
+          final now = DateTime.now();
+          await repo.upsertFavouriteItem(
+            FavouriteItem(
+              id: item.compositeId,
+              provider: item.provider,
+              externalId: item.externalId,
+              mediaType: item.mediaType,
+              title: item.title,
+              posterUrl: item.posterUrl,
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+        }
+      },
+      style: OutlinedButton.styleFrom(
+        foregroundColor: DetailsColors.primaryText,
+        backgroundColor: isFav
+            ? const Color(0xFFEF4444).withValues(alpha: 0.14)
+            : DetailsColors.surface,
+        side: BorderSide(
+          color: isFav ? const Color(0xFFEF4444) : DetailsColors.border,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      icon: Icon(
+        isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+        size: 19,
+        color: isFav ? const Color(0xFFF87171) : DetailsColors.primaryText,
+      ),
+      label: Text(isFav ? 'Favourited' : 'Favourite'),
     );
   }
 }
