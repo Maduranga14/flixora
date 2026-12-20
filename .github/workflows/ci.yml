@@ -61,3 +61,35 @@ jobs:
 
       - name: Build Windows application
         run: flutter build windows --release
+
+
+
+  android-build:
+    name: Android ARM64 Release Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.0'
+          channel: stable
+          cache: true
+
+      - name: Display Flutter version
+        run: flutter --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Android ARM64 APK
+        run: flutter build apk --release --target-platform android-arm64
