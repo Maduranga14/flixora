@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNotNull;
 import 'package:drift/native.dart';
@@ -117,6 +119,7 @@ void main() {
     'EmbedPlaybackPage toggles fullscreen via button and Escape key',
     (tester) async {
       final channelCalls = <bool>[];
+      final systemUiCalls = <String>[];
       const channel = MethodChannel('flixora/window_fullscreen');
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
@@ -127,12 +130,26 @@ void main() {
         }
         return false;
       });
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'SystemChrome.setEnabledSystemUIMode' &&
+              call.arguments is String) {
+            systemUiCalls.add(call.arguments as String);
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           channel,
           null,
-        ),
-      );
+        );
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
 
       final provider = kDefaultDemoEmbedProviders.first;
       await tester.pumpWidget(
@@ -166,7 +183,11 @@ void main() {
       // 1. Enter fullscreen via UI button
       await tester.tap(find.byIcon(Icons.fullscreen_rounded));
       await tester.pump();
-      expect(channelCalls, [true]);
+      if (Platform.isWindows) {
+        expect(channelCalls, [true]);
+      } else {
+        expect(systemUiCalls, ['SystemUiMode.immersiveSticky']);
+      }
       expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
       expect(
         identical(
@@ -179,7 +200,14 @@ void main() {
       // 2. Exit fullscreen via Escape key
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
-      expect(channelCalls, [true, false]);
+      if (Platform.isWindows) {
+        expect(channelCalls, [true, false]);
+      } else {
+        expect(systemUiCalls, [
+          'SystemUiMode.immersiveSticky',
+          'SystemUiMode.edgeToEdge',
+        ]);
+      }
       expect(find.byIcon(Icons.fullscreen_rounded), findsOneWidget);
       expect(
         identical(
@@ -192,13 +220,30 @@ void main() {
       // 3. Enter fullscreen via F11 key
       await tester.sendKeyEvent(LogicalKeyboardKey.f11);
       await tester.pump();
-      expect(channelCalls, [true, false, true]);
+      if (Platform.isWindows) {
+        expect(channelCalls, [true, false, true]);
+      } else {
+        expect(systemUiCalls, [
+          'SystemUiMode.immersiveSticky',
+          'SystemUiMode.edgeToEdge',
+          'SystemUiMode.immersiveSticky',
+        ]);
+      }
       expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
 
       // 4. Exit fullscreen via UI exit button
       await tester.tap(find.byIcon(Icons.fullscreen_exit_rounded));
       await tester.pump();
-      expect(channelCalls, [true, false, true, false]);
+      if (Platform.isWindows) {
+        expect(channelCalls, [true, false, true, false]);
+      } else {
+        expect(systemUiCalls, [
+          'SystemUiMode.immersiveSticky',
+          'SystemUiMode.edgeToEdge',
+          'SystemUiMode.immersiveSticky',
+          'SystemUiMode.edgeToEdge',
+        ]);
+      }
       expect(find.byIcon(Icons.fullscreen_rounded), findsOneWidget);
       expect(
         identical(
