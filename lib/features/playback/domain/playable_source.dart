@@ -98,4 +98,17 @@ class PlayableSource {
       !isExpired &&
       license.isAuthorized &&
       (type == SourceType.directHttp || type == SourceType.hls);
+
+  /// Whether this source is an authorized HTTPS deferred embed candidate.
+  ///
+  /// Kept strictly separate from [isPlayableAndAuthorized] so MediaKit and
+  /// [DefaultPlaybackCoordinator] never treat HTML embeds as direct streams.
+  bool get isAuthorizedEmbed =>
+      isAvailable &&
+      !isExpired &&
+      license.isAuthorized &&
+      type == SourceType.embeddedDeferred &&
+      uri.scheme.toLowerCase() == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
 }

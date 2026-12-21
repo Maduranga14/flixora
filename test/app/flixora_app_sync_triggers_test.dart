@@ -83,6 +83,12 @@ class _SpySyncPort implements CloudSyncPort {
   bool get isEnabled => true;
 
   @override
+  SyncStatusSnapshot get currentSyncStatus => const SyncStatusSnapshot();
+
+  @override
+  Stream<SyncStatusSnapshot> get syncStatusStream => const Stream.empty();
+
+  @override
   Future<void> syncIfAvailable() async {
     directSyncCount++;
   }

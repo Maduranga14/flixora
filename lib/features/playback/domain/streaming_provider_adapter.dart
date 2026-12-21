@@ -21,6 +21,7 @@ class StreamingProviderConfig {
       SourceType.hls,
       SourceType.directHttp,
     },
+    this.priority = 100,
   });
 
   final String providerId;
@@ -28,6 +29,7 @@ class StreamingProviderConfig {
   final bool enabled;
   final Set<MediaType> supportedMediaTypes;
   final Set<SourceType> supportedFormats;
+  final int priority;
 
   StreamingProviderConfig copyWith({
     String? providerId,
@@ -35,6 +37,7 @@ class StreamingProviderConfig {
     bool? enabled,
     Set<MediaType>? supportedMediaTypes,
     Set<SourceType>? supportedFormats,
+    int? priority,
   }) {
     return StreamingProviderConfig(
       providerId: providerId ?? this.providerId,
@@ -42,6 +45,7 @@ class StreamingProviderConfig {
       enabled: enabled ?? this.enabled,
       supportedMediaTypes: supportedMediaTypes ?? this.supportedMediaTypes,
       supportedFormats: supportedFormats ?? this.supportedFormats,
+      priority: priority ?? this.priority,
     );
   }
 }

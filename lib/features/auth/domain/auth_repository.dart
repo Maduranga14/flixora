@@ -26,5 +26,8 @@ abstract interface class AuthRepository {
 
   Future<Result<void>> sendPasswordResetEmail({required String email});
 
+  /// Refreshes the active user's role from the server (`public.user_roles`).
+  Future<AuthAccount> refreshAccountRole();
+
   Future<void> dispose();
 }

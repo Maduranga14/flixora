@@ -1,0 +1,657 @@
+import 'dart:async';
+
+import 'package:drift/native.dart';
+import 'package:flixora/app/providers.dart';
+import 'package:flixora/core/database/app_database.dart';
+import 'package:flixora/core/errors/result.dart';
+import 'package:flixora/core/logging/app_logger.dart';
+import 'package:flixora/features/dashboard/domain/admin_dashboard_models.dart';
+import 'package:flixora/features/discovery/domain/media_item.dart';
+import 'package:flixora/features/discovery/presentation/providers/discovery_providers.dart';
+import 'package:flixora/features/embed_demo/presentation/widgets/cinematic_embed_chrome.dart';
+import 'package:flixora/features/embed_demo/presentation/widgets/embed_episode_drawer.dart';
+import 'package:flixora/features/playback/data/default_playback_coordinator.dart';
+import 'package:flixora/features/playback/data/dynamic/dynamic_embed_source_provider.dart';
+import 'package:flixora/features/playback/data/dynamic/dynamic_http_source_provider.dart';
+import 'package:flixora/features/playback/domain/authorized_embed_playback_config.dart';
+import 'package:flixora/features/playback/domain/dynamic_provider_spec.dart';
+import 'package:flixora/features/playback/domain/playable_source.dart';
+import 'package:flixora/features/playback/domain/streaming_provider_registry.dart';
+import 'package:flixora/features/playback/domain/video_player_backend.dart';
+import 'package:flixora/features/playback/presentation/embed/authorized_embed_controller.dart';
+import 'package:flixora/features/playback/presentation/pages/authorized_embed_playback_page.dart';
+import 'package:flixora/features/playback/presentation/pages/playback_page.dart';
+import 'package:flixora/features/playback/presentation/providers/playback_providers.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _SpyVideoBackend implements VideoPlayerBackend {
+  final StreamController<PlaybackState> _ctrl =
+      StreamController<PlaybackState>.broadcast();
+  final PlaybackState _state = const PlaybackState();
+  int openCalls = 0;
+  int stopCalls = 0;
+
+  @override
+  Stream<PlaybackState> get stateStream => _ctrl.stream;
+
+  @override
+  PlaybackState get currentState => _state;
+
+  @override
+  Future<void> initialize({bool enableHardwareAcceleration = true}) async {}
+
+  @override
+  Future<void> open(PlayableSource source, {Duration? startPosition}) async {
+    openCalls++;
+  }
+
+  @override
+  Future<void> play() async {}
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> seek(Duration position) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _ctrl.close();
+  }
+}
+
+void main() {
+  AuthorizedEmbedPlaybackConfig buildConfig({
+    bool allowSubframeHttps = false,
+    Set<String> allowedSubframeOrigins = const <String>{},
+    bool isAuthorized = true,
+  }) {
+    return AuthorizedEmbedPlaybackConfig(
+      source: PlayableSource(
+        id: 'embed_1',
+        providerName: 'Embed One',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/movie/550'),
+        label: 'Embed One (Embed)',
+        license: SourceLicenseInfo(
+          name: 'explicit',
+          isAuthorized: isAuthorized,
+        ),
+      ),
+      allowedOrigins: const <String>{'https://player.example.org'},
+      allowSubframeHttps: allowSubframeHttps,
+      allowedSubframeOrigins: allowedSubframeOrigins,
+      mediaTitle: 'Fight Club',
+    );
+  }
+
+  group('AuthorizedEmbedGuard security controls', () {
+    test('enforces main-frame origins, redirects, subframe rules, and dangerous schemes', () {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(
+          allowSubframeHttps: true,
+          allowedSubframeOrigins: const <String>{'https://cdn-frame.example.org'},
+        ),
+      );
+      addTearDown(guard.dispose);
+
+      expect(guard.initialUri, isNotNull);
+
+      // Approved main-frame origin allowed
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://player.example.org/watch/550'),
+          isMainFrame: true,
+        ),
+        isTrue,
+      );
+
+      // Unapproved main-frame redirect blocked and surfaced as error
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://evil.example.net/redirect'),
+          isMainFrame: true,
+          isRedirect: true,
+        ),
+        isFalse,
+      );
+      expect(guard.status, EmbedPlaybackStatus.error);
+      expect(
+        guard.securityEvents.last.type,
+        EmbedSecurityEventType.redirectBlocked,
+      );
+
+      // Unlisted HTTPS subframe blocked; explicit subframe origin allowed
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://unlisted.example.org/frame'),
+          isMainFrame: false,
+        ),
+        isFalse,
+      );
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://cdn-frame.example.org/frame'),
+          isMainFrame: false,
+        ),
+        isTrue,
+      );
+
+      // Dangerous schemes blocked
+      for (final bad in const <String>[
+        'file:///etc/passwd',
+        'javascript:alert(1)',
+        'intent://open/#Intent;end',
+        'data:text/html,hi',
+      ]) {
+        expect(
+          guard.handleNavigationRequest(
+            Uri.tryParse(bad),
+            isMainFrame: true,
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('blocks popups, downloads, permissions, SSL errors, and handles renderer crashes', () {
+      final guard = AuthorizedEmbedGuard(config: buildConfig());
+      addTearDown(guard.dispose);
+
+      expect(
+        guard.handlePopupRequest(Uri.parse('https://ads.example.net')),
+        isFalse,
+      );
+      expect(
+        guard.handleDownloadRequest(Uri.parse('https://player.example.org/a.apk')),
+        isFalse,
+      );
+      expect(guard.handlePermissionRequest(const <String>['CAMERA']), isFalse);
+
+      guard.handleSslError();
+      expect(guard.status, EmbedPlaybackStatus.error);
+      expect(guard.errorMessage, contains('TLS certificate'));
+
+      guard.handleRendererCrash();
+      expect(guard.status, EmbedPlaybackStatus.crashed);
+      expect(guard.errorMessage, contains('stopped unexpectedly'));
+
+      expect(
+        guard.securityEvents.map((e) => e.type),
+        containsAll(<EmbedSecurityEventType>[
+          EmbedSecurityEventType.popupBlocked,
+          EmbedSecurityEventType.downloadBlocked,
+          EmbedSecurityEventType.permissionDenied,
+          EmbedSecurityEventType.sslError,
+          EmbedSecurityEventType.rendererCrash,
+        ]),
+      );
+
+      // Retry resets back to loading state
+      expect(guard.retry(), isTrue);
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      expect(guard.errorMessage, isNull);
+    });
+
+    test('rejects unauthorized embed source on initialization', () {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(isAuthorized: false),
+      );
+      addTearDown(guard.dispose);
+
+      expect(guard.initialUri, isNull);
+      expect(guard.status, EmbedPlaybackStatus.error);
+    });
+
+    test('builds hardened InAppWebViewSettings with incognito and disabled JS/files/popups', () {
+      final defaultSettings =
+          AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(buildConfig());
+      expect(defaultSettings.incognito, isTrue);
+      expect(defaultSettings.javaScriptEnabled, isFalse);
+      expect(defaultSettings.domStorageEnabled, isFalse);
+      expect(defaultSettings.databaseEnabled, isFalse);
+      expect(defaultSettings.javaScriptCanOpenWindowsAutomatically, isFalse);
+      expect(defaultSettings.supportMultipleWindows, isFalse);
+      expect(defaultSettings.allowFileAccess, isFalse);
+      expect(defaultSettings.allowContentAccess, isFalse);
+      expect(defaultSettings.allowFileAccessFromFileURLs, isFalse);
+      expect(defaultSettings.allowUniversalAccessFromFileURLs, isFalse);
+      expect(defaultSettings.useShouldOverrideUrlLoading, isTrue);
+      expect(defaultSettings.useOnDownloadStart, isTrue);
+
+      final jsEnabledConfig = AuthorizedEmbedPlaybackConfig(
+        source: buildConfig().source,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        allowJavaScript: true,
+      );
+      final jsSettings =
+          AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(jsEnabledConfig);
+      expect(jsSettings.incognito, isTrue);
+      expect(jsSettings.javaScriptEnabled, isTrue);
+      expect(jsSettings.domStorageEnabled, isTrue);
+      expect(jsSettings.databaseEnabled, isTrue);
+      expect(jsSettings.allowsInlineMediaPlayback, isTrue);
+      expect(jsSettings.javaScriptCanOpenWindowsAutomatically, isFalse);
+      expect(jsSettings.supportMultipleWindows, isFalse);
+    });
+
+    test('onProgressChanged(100) completes loading state', () {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(guard.dispose);
+
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      guard.onProgressChanged(50);
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      guard.onProgressChanged(100);
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(guard.progress, 100);
+    });
+
+    test('loadTimeout terminates infinite loading with error and security event', () async {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+        loadTimeout: const Duration(milliseconds: 50),
+      );
+      addTearDown(guard.dispose);
+
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+
+      expect(guard.status, EmbedPlaybackStatus.error);
+      expect(guard.errorMessage, 'Timed out waiting for embed page to load.');
+      expect(
+        guard.securityEvents.any((e) => e.type == EmbedSecurityEventType.loadTimeout),
+        isTrue,
+      );
+    });
+
+    test('records webViewCreated, loadStarted, loadFinished, and handles unavailable runtime', () {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(guard.dispose);
+
+      guard.onWebViewCreated();
+      guard.onPageStarted();
+      guard.onPageFinished();
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(
+        guard.securityEvents.map((e) => e.type).toList(),
+        containsAll(<EmbedSecurityEventType>[
+          EmbedSecurityEventType.webViewCreated,
+          EmbedSecurityEventType.loadStarted,
+          EmbedSecurityEventType.loadFinished,
+        ]),
+      );
+
+      final unavailableGuard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(unavailableGuard.dispose);
+      unavailableGuard.onWebViewUnavailable('WebView2 missing');
+      expect(unavailableGuard.status, EmbedPlaybackStatus.error);
+      expect(unavailableGuard.errorMessage, 'WebView2 missing');
+    });
+
+    test('distinguishes document load from player initialization when JS disabled or subframes blocked', () {
+      // JS disabled + blocked subframe -> ready document, explicit diagnostic warning
+      final jsDisabledGuard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(jsDisabledGuard.dispose);
+      jsDisabledGuard.handleNavigationRequest(
+        Uri.parse('https://cdn.example.org/frame'),
+        isMainFrame: false,
+      );
+      jsDisabledGuard.onProgressChanged(100);
+      expect(jsDisabledGuard.status, EmbedPlaybackStatus.ready);
+      expect(jsDisabledGuard.blockedSubframeCount, 1);
+      expect(jsDisabledGuard.diagnosticSummary, contains('JavaScript is disabled'));
+      expect(jsDisabledGuard.diagnosticSummary, contains('1 subframe navigation(s) were blocked'));
+
+      // JS enabled + blocked subframe -> warns about blocked inner frame
+      final jsEnabledGuard = AuthorizedEmbedGuard(
+        config: AuthorizedEmbedPlaybackConfig(
+          source: buildConfig().source,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+        ),
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(jsEnabledGuard.dispose);
+      jsEnabledGuard.handleNavigationRequest(
+        Uri.parse('https://cdn.example.org/frame'),
+        isMainFrame: false,
+      );
+      jsEnabledGuard.onPageFinished();
+      expect(jsEnabledGuard.blockedSubframeCount, 1);
+      expect(jsEnabledGuard.diagnosticSummary, contains('inner player frame may be blank'));
+    });
+
+    test('records HTTP errors and redacts sensitive query parameters in diagnostic events', () {
+      final guard = AuthorizedEmbedGuard(
+        config: AuthorizedEmbedPlaybackConfig(
+          source: PlayableSource(
+            id: 'embed_q',
+            providerName: 'Embed Q',
+            type: SourceType.embeddedDeferred,
+            uri: Uri.parse(
+              'https://player.example.org/embed/550?token=secret_123',
+            ),
+            license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+          ),
+          allowedOrigins: const <String>{'https://player.example.org'},
+        ),
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(guard.dispose);
+
+      guard.handleNavigationRequest(
+        Uri.parse('https://player.example.org/embed/550?token=secret_123'),
+        isMainFrame: true,
+      );
+      expect(guard.securityEvents.last.detail, isNot(contains('secret_123')));
+
+      guard.onReceivedHttpError(
+        statusCode: 404,
+        isMainFrame: true,
+        url: Uri.parse('https://player.example.org/embed/550?token=secret_123'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.error);
+      expect(guard.errorMessage, 'Embed provider returned HTTP 404.');
+      expect(guard.securityEvents.last.detail, isNot(contains('secret_123')));
+    });
+  });
+
+  group('AuthorizedEmbedPlaybackPage & PlaybackPage integration', () {
+    testWidgets('AuthorizedEmbedPlaybackPage disposes guard and surfaces crash/retry UI', (tester) async {
+      late AuthorizedEmbedGuard capturedGuard;
+      var disposeCallbackTriggered = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthorizedEmbedPlaybackPage(
+            config: buildConfig(),
+            webViewHostBuilder: (_, guard, onDispose) {
+              capturedGuard = guard;
+              return const ColoredBox(color: Colors.black);
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Fight Club'), findsNWidgets(2));
+      expect(find.byType(CinematicTopBar), findsOneWidget);
+      expect(find.byType(CinematicLoadingOverlay), findsOneWidget);
+      expect(
+        find.textContaining('Embedded WebView (Progress & Subtitles Unavailable)'),
+        findsOneWidget,
+      );
+
+      capturedGuard.handleRendererCrash();
+      await tester.pump();
+      expect(find.byType(CinematicErrorPanel), findsOneWidget);
+      expect(
+        find.text('Embedded player renderer stopped unexpectedly.'),
+        findsOneWidget,
+      );
+      expect(find.text('Try Again'), findsOneWidget);
+
+      await tester.tap(find.text('Try Again'));
+      await tester.pump();
+      expect(capturedGuard.status, EmbedPlaybackStatus.loading);
+
+      // Unmounting disposes the guard cleanly
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(capturedGuard.isDisposed, isTrue);
+      expect(disposeCallbackTriggered, isFalse);
+    });
+
+    testWidgets('AuthorizedEmbedPlaybackPage switches embed source and disposes previous guard cleanly', (tester) async {
+      final guards = <AuthorizedEmbedGuard>[];
+      final cfg1 = buildConfig();
+      final cfg2 = AuthorizedEmbedPlaybackConfig(
+        source: PlayableSource(
+          id: 'embed_2',
+          providerName: 'Embed Two',
+          type: SourceType.embeddedDeferred,
+          uri: Uri.parse('https://alt.example.org/embed/movie/550'),
+          label: 'Embed Two (Embed)',
+          license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+        ),
+        allowedOrigins: const <String>{'https://alt.example.org'},
+        mediaTitle: 'Fight Club',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthorizedEmbedPlaybackPage(
+            config: cfg1,
+            availableEmbedConfigs: <AuthorizedEmbedPlaybackConfig>[cfg1, cfg2],
+            webViewHostBuilder: (_, guard, _) {
+              if (!guards.contains(guard)) guards.add(guard);
+              return const ColoredBox(color: Colors.black);
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(guards.length, 1);
+      expect(guards.first.isDisposed, isFalse);
+
+      await tester.tap(find.byTooltip('Switch provider'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Embed Two'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(guards.length, 2);
+      expect(guards.first.isDisposed, isTrue);
+      expect(guards.last.isDisposed, isFalse);
+      expect(
+        guards.last.initialUri.toString(),
+        'https://alt.example.org/embed/movie/550',
+      );
+    });
+
+    testWidgets('PlaybackPage never auto-launches embed on direct failure and requires explicit user tap', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final logger = StructuredAppLogger(verbose: false);
+      final backend = _SpyVideoBackend();
+      final registry = StreamingProviderRegistry();
+
+      registry.register(
+        DynamicEmbedSourceProvider(
+          registration: DynamicProviderRegistration(
+            config: const AdminProviderConfig(
+              id: 'embed_one',
+              name: 'Embed One',
+              enabled: true,
+              supportedTypes: <String>['movie'],
+              supportedFormats: <String>['embedded_deferred'],
+            ),
+            spec: const DynamicProviderSpec(
+              specVersion: '1.0',
+              integrationType: ProviderIntegrationType.dynamicEmbedTemplate,
+              authMode: ProviderAuthMode.none,
+              apiBaseUrl: 'https://player.example.org',
+              embedTemplate: DynamicEmbedTemplateSpec(
+                requireAuthorizedEndpoint: true,
+              ),
+            ),
+            endpoints: const <AdminPlaybackEndpoint>[
+              AdminPlaybackEndpoint(
+                id: 'embed_one_movie',
+                providerId: 'embed_one',
+                contentType: 'movie',
+                apiBaseUrl: 'https://player.example.org',
+                embedUrlTemplate:
+                    'https://player.example.org/embed/movie/{tmdb_id}',
+                licensePolicy: 'explicit',
+                enabled: true,
+              ),
+            ],
+          ),
+          logger: logger,
+        ),
+      );
+
+      final coordinator = DefaultPlaybackCoordinator(
+        providers: const [],
+        registry: registry,
+        backend: backend,
+        logger: logger,
+      );
+
+      addTearDown(() async {
+        await registry.dispose();
+        await db.close();
+      });
+
+      const movie = MediaItem(
+        externalId: '550',
+        provider: MetadataProviderId.tmdb,
+        mediaType: MediaType.movie,
+        title: 'Fight Club',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            appLoggerProvider.overrideWithValue(logger),
+            streamingProviderRegistryProvider.overrideWithValue(registry),
+            playbackCoordinatorProvider.overrideWithValue(coordinator),
+          ],
+          child: const MaterialApp(
+            home: PlaybackPage(item: movie),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Must NOT auto-launch AuthorizedEmbedPlaybackPage or send embed to MediaKit
+      expect(find.byType(PlaybackPage), findsOneWidget);
+      expect(find.byType(AuthorizedEmbedPlaybackPage), findsNothing);
+      expect(backend.openCalls, 0);
+
+      // Explicit embed option is presented to user
+      expect(find.text('Authorized Embed Players (WebView)'), findsOneWidget);
+      expect(find.text('Open Embed One (Embed)'), findsOneWidget);
+
+      // Explicit tap stops MediaKit and opens AuthorizedEmbedPlaybackPage
+      await tester.tap(find.text('Open Embed One (Embed)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(backend.stopCalls, greaterThanOrEqualTo(1));
+      expect(backend.openCalls, 0);
+      expect(find.byType(AuthorizedEmbedPlaybackPage), findsOneWidget);
+    });
+
+    testWidgets('AuthorizedEmbedPlaybackPage restores TV episode side panel and switches episodes on same provider', (tester) async {
+      final guards = <AuthorizedEmbedGuard>[];
+      final ep1Cfg = AuthorizedEmbedPlaybackConfig(
+        source: PlayableSource(
+          id: 'embed_tv',
+          providerName: 'Embed TV',
+          type: SourceType.embeddedDeferred,
+          uri: Uri.parse('https://player.example.org/embed/tv/1399/1/1'),
+          license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+        ),
+        allowedOrigins: const <String>{'https://player.example.org'},
+        mediaTitle: 'Winter Is Coming',
+        seasonNumber: 1,
+        episodeNumber: 1,
+      );
+      final ep2Cfg = AuthorizedEmbedPlaybackConfig(
+        source: PlayableSource(
+          id: 'embed_tv',
+          providerName: 'Embed TV',
+          type: SourceType.embeddedDeferred,
+          uri: Uri.parse('https://player.example.org/embed/tv/1399/1/2'),
+          license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+        ),
+        allowedOrigins: const <String>{'https://player.example.org'},
+        mediaTitle: 'The Kingsroad',
+        seasonNumber: 1,
+        episodeNumber: 2,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            mediaDetailsProvider.overrideWith(
+              (ref, key) async => const Success<MediaItem>(
+                MediaItem(
+                  externalId: '1399',
+                  provider: MetadataProviderId.tmdb,
+                  mediaType: MediaType.tv,
+                  title: 'Game of Thrones',
+                  seasons: <SeasonSummary>[
+                    SeasonSummary(seasonNumber: 1, name: 'Season 1', episodeCount: 2),
+                  ],
+                ),
+              ),
+            ),
+            tvSeasonEpisodesProvider.overrideWith(
+              (ref, key) async => const Success<List<EpisodeSummary>>(<EpisodeSummary>[
+                EpisodeSummary(seasonNumber: 1, episodeNumber: 1, name: 'Winter Is Coming'),
+                EpisodeSummary(seasonNumber: 1, episodeNumber: 2, name: 'The Kingsroad'),
+              ]),
+            ),
+          ],
+          child: MaterialApp(
+            home: AuthorizedEmbedPlaybackPage(
+              config: ep1Cfg,
+              availableEmbedConfigs: <AuthorizedEmbedPlaybackConfig>[ep1Cfg],
+              tvId: '1399',
+              episodeConfigsLoader: (ep) async =>
+                  ep.episodeNumber == 2 ? <AuthorizedEmbedPlaybackConfig>[ep2Cfg] : <AuthorizedEmbedPlaybackConfig>[ep1Cfg],
+              webViewHostBuilder: (_, guard, _) {
+                if (!guards.contains(guard)) guards.add(guard);
+                return const ColoredBox(color: Colors.black);
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byTooltip('Episodes'), findsOneWidget);
+      await tester.tap(find.byTooltip('Episodes'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.byType(EmbedEpisodeSidePanel), findsOneWidget);
+      expect(find.text('The Kingsroad'), findsOneWidget);
+
+      await tester.tap(find.text('The Kingsroad'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(guards.length, 2);
+      expect(guards.first.isDisposed, isTrue);
+      expect(guards.last.initialUri.toString(), 'https://player.example.org/embed/tv/1399/1/2');
+    });
+  });
+}

@@ -36,6 +36,9 @@ class _MockAuthRepo implements AuthRepository {
   @override
   Stream<AuthAccount> watchAuthState() => _controller.stream;
 
+  @override
+  Future<AuthAccount> refreshAccountRole() async => currentAccount;
+
   void setAccount(AuthAccount account) {
     _current = account;
     _controller.add(account);
@@ -99,6 +102,12 @@ class _ConfigurableSyncPort implements CloudSyncPort {
 
   @override
   bool get isEnabled => enabled;
+
+  @override
+  SyncStatusSnapshot get currentSyncStatus => const SyncStatusSnapshot();
+
+  @override
+  Stream<SyncStatusSnapshot> get syncStatusStream => const Stream.empty();
 
   @override
   Future<void> syncIfAvailable() async {}

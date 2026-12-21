@@ -8,12 +8,15 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../../app/providers.dart';
 import '../../../discovery/domain/media_item.dart';
+import '../../data/dynamic/dynamic_embed_source_provider.dart';
 import '../../data/media_kit/media_kit_video_backend.dart';
+import '../../domain/authorized_embed_playback_config.dart';
 import '../../domain/playable_source.dart';
 import '../../domain/playback_coordinator.dart';
 import '../../domain/video_player_backend.dart';
 import '../playback_session_tracker.dart';
 import '../providers/playback_providers.dart';
+import 'authorized_embed_playback_page.dart';
 
 class PlaybackPage extends ConsumerStatefulWidget {
   const PlaybackPage({
@@ -43,6 +46,8 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
   bool _resolving = true;
   bool _isFullscreen = false;
   double? _dragSeekSeconds;
+  List<AuthorizedEmbedPlaybackConfig> _embedConfigs =
+      const <AuthorizedEmbedPlaybackConfig>[];
 
   @override
   void initState() {
@@ -69,15 +74,18 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
   Future<void> _startLoad() async {
     setState(() => _resolving = true);
     await _coordinator.backend.initialize();
+    final embedFuture = _resolveAuthorizedEmbedOptions();
     final res = await _coordinator.loadForMedia(
       widget.item,
       seasonNumber: widget.seasonNumber,
       episodeNumber: widget.episodeNumber,
       startPosition: widget.startPosition,
     );
+    final embeds = await embedFuture;
     if (!mounted) return;
     setState(() {
       _resolving = false;
+      _embedConfigs = embeds;
       _state = res.fold(
         onSuccess: (_) => _coordinator.currentPlaybackState,
         onFailure: (f) => _coordinator.currentPlaybackState.copyWith(
@@ -87,6 +95,59 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
         ),
       );
     });
+  }
+
+  Future<List<AuthorizedEmbedPlaybackConfig>>
+      _resolveAuthorizedEmbedOptions() async {
+    final registry = ref.read(streamingProviderRegistryProvider);
+    final embedProviders = registry
+        .activeAdaptersFor(widget.item)
+        .whereType<DynamicEmbedSourceProvider>()
+        .toList(growable: false);
+    if (embedProviders.isEmpty) {
+      return const <AuthorizedEmbedPlaybackConfig>[];
+    }
+
+    final resolved = <AuthorizedEmbedPlaybackConfig>[];
+    for (final provider in embedProviders) {
+      final res = await provider.resolveSources(
+        item: widget.item,
+        seasonNumber: widget.seasonNumber,
+        episodeNumber: widget.episodeNumber,
+      );
+      res.fold(
+        onSuccess: (sources) {
+          for (final s in sources) {
+            if (!s.isAuthorizedEmbed) continue;
+            final cfg = provider.buildPlaybackConfig(
+              source: s,
+              item: widget.item,
+              seasonNumber: widget.seasonNumber,
+              episodeNumber: widget.episodeNumber,
+            );
+            if (cfg != null) resolved.add(cfg);
+          }
+        },
+        onFailure: (_) {},
+      );
+    }
+    return resolved;
+  }
+
+  Future<void> _openEmbedConfig(AuthorizedEmbedPlaybackConfig config) async {
+    await _coordinator.backend.stop();
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => AuthorizedEmbedPlaybackPage(
+          config: config,
+          availableEmbedConfigs: _embedConfigs,
+          tvId: widget.item.mediaType == MediaType.tv
+              ? widget.item.externalId
+              : null,
+        ),
+      ),
+    );
   }
 
   @override
@@ -133,38 +194,57 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
 
   Future<void> _showSourcePicker() async {
     final sources = _coordinator.availableSources;
-    if (sources.isEmpty) return;
+    if (sources.isEmpty && _embedConfigs.isEmpty) return;
 
     await showModalBottomSheet<void>(
       context: context,
       builder: (ctx) {
+        final totalCount = sources.length + _embedConfigs.length;
         return SafeArea(
           child: ListView.separated(
             shrinkWrap: true,
-            itemCount: sources.length,
+            itemCount: totalCount,
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (ctx, index) {
-              final src = sources[index];
-              final isSelected = src.id == _coordinator.activeSource?.id;
+              if (index < sources.length) {
+                final src = sources[index];
+                final isSelected = src.id == _coordinator.activeSource?.id;
+                return ListTile(
+                  leading: Icon(
+                    isSelected ? Icons.check_circle : Icons.play_circle_outline,
+                  ),
+                  title: Text(src.label ?? src.providerName),
+                  subtitle: Text(
+                    [
+                      src.contentKind.displayLabel,
+                      if (src.duration != null) '${src.duration!.inMinutes}m',
+                      src.providerName,
+                      src.type.name,
+                      src.license.name,
+                      if (src.license.attributionText != null)
+                        src.license.attributionText!,
+                    ].join(' • '),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    unawaited(_coordinator.switchSource(src));
+                  },
+                );
+              }
+              final embedCfg = _embedConfigs[index - sources.length];
               return ListTile(
-                leading: Icon(
-                  isSelected ? Icons.check_circle : Icons.play_circle_outline,
+                leading: const Icon(Icons.open_in_browser_outlined),
+                title: Text(
+                  embedCfg.source.label ??
+                      '${embedCfg.source.providerName} (Embed)',
                 ),
-                title: Text(src.label ?? src.providerName),
                 subtitle: Text(
-                  [
-                    src.contentKind.displayLabel,
-                    if (src.duration != null) '${src.duration!.inMinutes}m',
-                    src.providerName,
-                    src.type.name,
-                    src.license.name,
-                    if (src.license.attributionText != null)
-                      src.license.attributionText!,
-                  ].join(' • '),
+                  '${embedCfg.source.providerName} • Authorized Embed WebView • '
+                  '${embedCfg.source.license.name}',
                 ),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  unawaited(_coordinator.switchSource(src));
+                  unawaited(_openEmbedConfig(embedCfg));
                 },
               );
             },
@@ -193,14 +273,15 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
-                if (_coordinator.availableSources.isNotEmpty)
+                if (_coordinator.availableSources.isNotEmpty ||
+                    _embedConfigs.isNotEmpty)
                   TextButton.icon(
                     onPressed: _showSourcePicker,
                     icon: const Icon(Icons.tune),
                     label: Text(
                       active?.qualityHeight != null
                           ? '${active!.qualityHeight}p'
-                          : 'Sources (${_coordinator.availableSources.length})',
+                          : 'Sources (${_coordinator.availableSources.length + _embedConfigs.length})',
                     ),
                   ),
               ],
@@ -222,6 +303,8 @@ class _PlaybackPageState extends ConsumerState<PlaybackPage>
                       message: _state.error?.message ??
                           'Playback failed for all available sources.',
                       onRetry: _startLoad,
+                      embedConfigs: _embedConfigs,
+                      onOpenEmbed: _openEmbedConfig,
                     ),
                 ],
               ),
@@ -313,10 +396,14 @@ class _ErrorOverlay extends StatelessWidget {
   const _ErrorOverlay({
     required this.message,
     required this.onRetry,
+    this.embedConfigs = const <AuthorizedEmbedPlaybackConfig>[],
+    this.onOpenEmbed,
   });
 
   final String message;
   final VoidCallback onRetry;
+  final List<AuthorizedEmbedPlaybackConfig> embedConfigs;
+  final ValueChanged<AuthorizedEmbedPlaybackConfig>? onOpenEmbed;
 
   @override
   Widget build(BuildContext context) {
@@ -344,6 +431,34 @@ class _ErrorOverlay extends StatelessWidget {
             icon: const Icon(Icons.refresh),
             label: const Text('Retry'),
           ),
+          if (embedConfigs.isNotEmpty && onOpenEmbed != null) ...[
+            const SizedBox(height: 16),
+            const Divider(color: Colors.white24),
+            const SizedBox(height: 8),
+            const Text(
+              'Authorized Embed Players (WebView)',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: embedConfigs
+                  .map(
+                    (cfg) => OutlinedButton.icon(
+                      onPressed: () => onOpenEmbed!(cfg),
+                      icon: const Icon(Icons.open_in_browser_outlined, size: 16),
+                      label: Text('Open ${cfg.source.providerName} (Embed)'),
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+          ],
         ],
       ),
     );

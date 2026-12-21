@@ -74,16 +74,18 @@ class StreamingProviderRegistry {
   StreamingProviderConfig? getConfig(String providerId) =>
       _entries[providerId]?.config;
 
-  /// Returns only enabled adapters whose [supportedMediaTypes] includes [item.mediaType].
+  /// Returns only enabled adapters whose [supportedMediaTypes] includes
+  /// [item.mediaType], ordered by ascending [StreamingProviderConfig.priority].
   List<StreamingProviderAdapter> activeAdaptersFor(MediaItem item) {
-    return _entries.values
+    final active = _entries.values
         .where(
           (e) =>
               e.config.enabled &&
               e.config.supportedMediaTypes.contains(item.mediaType),
         )
-        .map((e) => e.adapter)
-        .toList(growable: false);
+        .toList();
+    active.sort((a, b) => a.config.priority.compareTo(b.config.priority));
+    return active.map((e) => e.adapter).toList(growable: false);
   }
 
   void recordSuccess(

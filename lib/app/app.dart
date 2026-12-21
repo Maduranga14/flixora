@@ -1,8 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../features/auth/presentation/pages/account_page.dart';
 import '../features/auth/presentation/providers/auth_providers.dart';
+import '../features/dashboard/presentation/pages/user_dashboard_page.dart';
 import '../features/discovery/presentation/pages/about_page.dart';
 import '../features/discovery/presentation/pages/discovery_page.dart';
 import '../features/discovery/presentation/pages/search_page.dart';
@@ -11,6 +13,7 @@ import '../features/discovery/presentation/widgets/flixora_top_nav.dart';
 import '../features/discovery/presentation/widgets/media_details_chrome.dart';
 import '../features/library/domain/library_models.dart';
 import '../features/playback/presentation/pages/provider_management_page.dart';
+import '../features/playback/presentation/providers/playback_providers.dart';
 import 'providers.dart';
 
 /// Root Flixora application with full-width horizontal navigation on desktop
@@ -45,6 +48,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _triggerSyncIfAuthenticated();
+      unawaited(ref.read(providerCatalogSyncProvider)());
     }
   }
 
@@ -101,7 +105,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp>
       const SearchPage(),
       const ProviderManagementPage(),
       const AboutPage(),
-      const AccountPage(),
+      const UserDashboardPage(),
     ];
 
     final mobilePages = <Widget>[
@@ -112,7 +116,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp>
       const SearchPage(),
       const WatchlistPage(),
       const ProviderManagementPage(),
-      const AccountPage(),
+      const UserDashboardPage(),
     ];
 
     return MaterialApp(
@@ -182,7 +186,7 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp>
                 NavigationDestination(
                   icon: Icon(Icons.person_outline_rounded),
                   selectedIcon: Icon(Icons.person_rounded),
-                  label: 'Account',
+                  label: 'Dashboard',
                 ),
               ],
             ),

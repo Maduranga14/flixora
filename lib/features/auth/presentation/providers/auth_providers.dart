@@ -86,9 +86,20 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   final repo = SupabaseAuthRepository(
     authClient: Supabase.instance.client.auth,
     logger: ref.watch(appLoggerProvider),
+    roleLookup: (_) async {
+      final res = await Supabase.instance.client.rpc<dynamic>('get_my_role');
+      return res?.toString();
+    },
   );
   ref.onDispose(repo.dispose);
   return repo;
+});
+
+/// Informational UI flag indicating whether the active account holds `'admin'`
+/// in `public.user_roles`. All admin authorization is enforced server-side.
+final isAdminProvider = Provider<bool>((ref) {
+  final account = ref.watch(currentAuthAccountProvider);
+  return !account.isGuest && account.role == 'admin';
 });
 
 /// Streams the current [AuthAccount], starting immediately with any restored

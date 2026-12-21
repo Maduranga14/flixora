@@ -3,8 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart';
+import '../../../dashboard/presentation/pages/admin_dashboard_page.dart';
 import '../../../discovery/domain/media_item.dart';
-import '../../../embed_demo/presentation/pages/embed_demo_page.dart';
 import '../../domain/playable_source.dart';
 import '../../domain/provider_health.dart';
 import '../../domain/streaming_provider_adapter.dart';
@@ -15,9 +16,11 @@ class ProviderManagementPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(providerHealthReportsProvider);
     final configs = ref.watch(
       streamingProviderRegistryProvider.select((r) => r.configs),
     );
+    final isAdmin = ref.watch(isAdminProvider);
 
     return Center(
       child: ConstrainedBox(
@@ -28,17 +31,23 @@ class ProviderManagementPage extends ConsumerWidget {
               title: const Text('Streaming Providers'),
               automaticallyImplyLeading: false,
               actions: [
-                TextButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const EmbedDemoPage(),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.code),
-                  label: const Text('Embed Demo'),
+                IconButton(
+                  tooltip: 'Refresh Providers',
+                  onPressed: () => unawaited(ref.read(providerCatalogSyncProvider)()),
+                  icon: const Icon(Icons.refresh_rounded),
                 ),
+                if (isAdmin)
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const AdminDashboardPage(),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.admin_panel_settings_outlined),
+                    label: const Text('Manage Dynamic Providers'),
+                  ),
                 const SizedBox(width: 8),
               ],
             ),

@@ -213,6 +213,9 @@ class _FakeAuthRepo implements AuthRepository {
   @override
   Stream<AuthAccount> watchAuthState() => _ctrl.stream;
 
+  @override
+  Future<AuthAccount> refreshAccountRole() async => currentAccount;
+
   void setAccount(AuthAccount next) {
     _account = next;
     _ctrl.add(next);
@@ -825,6 +828,12 @@ class _CountingSyncPort implements CloudSyncPort {
 
   @override
   bool get isEnabled => true;
+
+  @override
+  SyncStatusSnapshot get currentSyncStatus => const SyncStatusSnapshot();
+
+  @override
+  Stream<SyncStatusSnapshot> get syncStatusStream => const Stream.empty();
 
   @override
   Future<void> syncIfAvailable() async {}

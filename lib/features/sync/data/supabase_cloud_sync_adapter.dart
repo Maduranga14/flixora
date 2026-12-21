@@ -47,9 +47,25 @@ class SupabaseCloudSyncAdapter implements CloudSyncPort {
   Future<void>? _inFlightSync;
   Timer? _debounceTimer;
   bool _disposed = false;
+  final StreamController<SyncStatusSnapshot> _syncStatusController =
+      StreamController<SyncStatusSnapshot>.broadcast();
+  SyncStatusSnapshot _syncStatus = const SyncStatusSnapshot();
 
   @override
   bool get isEnabled => true;
+
+  @override
+  SyncStatusSnapshot get currentSyncStatus => _syncStatus;
+
+  @override
+  Stream<SyncStatusSnapshot> get syncStatusStream => _syncStatusController.stream;
+
+  void _emitStatus(SyncStatusSnapshot next) {
+    _syncStatus = next;
+    if (!_disposed && !_syncStatusController.isClosed) {
+      _syncStatusController.add(next);
+    }
+  }
 
   /// Schedules a debounced background sync (coalescing rapid triggers).
   @override
@@ -87,15 +103,30 @@ class SupabaseCloudSyncAdapter implements CloudSyncPort {
   }
 
   Future<void> _runFullSync(String accountId) async {
+    _emitStatus(_syncStatus.copyWith(isSyncing: true, clearError: true));
     final flushResult = await flushPendingOperations(accountId);
     if (!flushResult.succeeded) {
+      _emitStatus(
+        _syncStatus.copyWith(
+          isSyncing: false,
+          lastError: flushResult.errorMessage ?? 'Failed to upload pending sync items.',
+        ),
+      );
       return;
     }
     if (_readActiveAccountId() != accountId) {
+      _emitStatus(_syncStatus.copyWith(isSyncing: false));
       return;
     }
     try {
       await _pullRemoteChanges(accountId);
+      _emitStatus(
+        _syncStatus.copyWith(
+          isSyncing: false,
+          lastSuccessfulSyncAt: DateTime.now().toUtc(),
+          clearError: true,
+        ),
+      );
     } on CloudSyncRemoteException catch (e, st) {
       logger.warning(
         'CloudSync',
@@ -103,8 +134,17 @@ class SupabaseCloudSyncAdapter implements CloudSyncPort {
         e,
         st,
       );
+      _emitStatus(
+        _syncStatus.copyWith(isSyncing: false, lastError: e.message),
+      );
     } catch (e, st) {
       logger.warning('CloudSync', 'Unexpected pull error', e, st);
+      _emitStatus(
+        _syncStatus.copyWith(
+          isSyncing: false,
+          lastError: 'Unexpected error while synchronizing.',
+        ),
+      );
     }
   }
 
@@ -909,5 +949,6 @@ class SupabaseCloudSyncAdapter implements CloudSyncPort {
   void dispose() {
     _disposed = true;
     _debounceTimer?.cancel();
+    unawaited(_syncStatusController.close());
   }
 }

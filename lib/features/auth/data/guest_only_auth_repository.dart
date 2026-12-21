@@ -47,5 +47,8 @@ class GuestOnlyAuthRepository implements AuthRepository {
       const FailureResult<void>(_unavailableFailure);
 
   @override
+  Future<AuthAccount> refreshAccountRole() async => const AuthAccount.guest();
+
+  @override
   Future<void> dispose() async {}
 }

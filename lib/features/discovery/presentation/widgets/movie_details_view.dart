@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../embed_demo/domain/embed_provider.dart';
-import '../../../embed_demo/domain/embed_url_builder.dart';
-import '../../../embed_demo/presentation/pages/embed_playback_page.dart';
-import '../../../embed_demo/presentation/providers/embed_demo_providers.dart';
+import '../../../playback/domain/authorized_embed_playback_config.dart';
+import '../../../playback/presentation/pages/authorized_embed_playback_page.dart';
 import '../../../playback/presentation/pages/playback_page.dart';
+import '../../../playback/presentation/providers/playback_providers.dart';
 import '../../domain/media_item.dart';
 import 'media_details_chrome.dart';
 
@@ -174,29 +173,28 @@ class _MovieEmbedActionButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final providers = ref.watch(embedProvidersProvider);
-    final activeMovieProviders = providers
-        .where(
-          (p) =>
-              p.enabled &&
-              p.supportedContentTypes.contains(EmbedContentType.movie),
-        )
-        .toList();
+    final configs = ref.watch(
+      authorizedEmbedConfigsProvider(
+        (
+          externalId: item.externalId,
+          provider: item.provider,
+          mediaType: item.mediaType,
+          title: item.title,
+          seasonNumber: null,
+          episodeNumber: null,
+        ),
+      ),
+    ).value ?? const <AuthorizedEmbedPlaybackConfig>[];
 
-    if (activeMovieProviders.isEmpty) return const SizedBox.shrink();
+    if (configs.isEmpty) return const SizedBox.shrink();
 
     return OutlinedButton.icon(
       onPressed: () {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => EmbedPlaybackPage(
-              initialProvider: activeMovieProviders.first,
-              request: EmbedUrlRequest(
-                tmdbId: item.externalId,
-                contentType: EmbedContentType.movie,
-              ),
-              availableProviders: providers,
-              title: item.title,
+            builder: (_) => AuthorizedEmbedPlaybackPage(
+              config: configs.first,
+              availableEmbedConfigs: configs,
             ),
           ),
         );

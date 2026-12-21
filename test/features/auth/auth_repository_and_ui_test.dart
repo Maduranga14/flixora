@@ -577,5 +577,76 @@ void main() {
       expect(find.text('Guest Mode'), findsOneWidget);
       expect(fakeClient.signOutCalled, isTrue);
     });
+
+    test('resolves role from roleLookup (user_roles), ignores appMetadata, and updates on refreshAccountRole', () async {
+      var serverRole = 'user';
+      final user = sb.User(
+        id: 'u-role-1',
+        appMetadata: const {'role': 'admin'},
+        userMetadata: const {'display_name': 'Role User'},
+        aud: 'authenticated',
+        email: 'role@flixora.test',
+        createdAt: DateTime.utc(2026, 12, 20).toIso8601String(),
+      );
+      final fakeClient = _FakeGoTrueClient(
+        initialSession: _FakeGoTrueClient.makeSession(user),
+      );
+
+      final repo = SupabaseAuthRepository(
+        authClient: fakeClient,
+        logger: StructuredAppLogger(verbose: false),
+        roleLookup: (_) async => serverRole,
+      );
+      addTearDown(repo.dispose);
+      addTearDown(fakeClient.close);
+
+      // Even though appMetadata claims admin, server roleLookup ('user') wins.
+      final initial = await repo.refreshAccountRole();
+      expect(initial.role, 'user');
+      expect(repo.currentAccount.role, 'user');
+
+      // Promote on server -> refreshAccountRole picks up 'admin'.
+      serverRole = 'admin';
+      final updated = await repo.refreshAccountRole();
+      expect(updated.role, 'admin');
+      expect(repo.currentAccount.role, 'admin');
+
+      // isAdminProvider reflects guest / user / admin accurately.
+      final guestContainer = ProviderContainer();
+      addTearDown(guestContainer.dispose);
+      expect(guestContainer.read(isAdminProvider), isFalse);
+
+      final adminContainer = ProviderContainer(
+        overrides: [authRepositoryProvider.overrideWithValue(repo)],
+      );
+      addTearDown(adminContainer.dispose);
+      expect(adminContainer.read(isAdminProvider), isTrue);
+    });
+
+    test('falls back safely to user role when roleLookup fails offline', () async {
+      final user = sb.User(
+        id: 'u-offline',
+        appMetadata: const {'role': 'admin'},
+        userMetadata: const {},
+        aud: 'authenticated',
+        email: 'offline@flixora.test',
+        createdAt: DateTime.utc(2026, 12, 20).toIso8601String(),
+      );
+      final fakeClient = _FakeGoTrueClient(
+        initialSession: _FakeGoTrueClient.makeSession(user),
+      );
+
+      final repo = SupabaseAuthRepository(
+        authClient: fakeClient,
+        logger: StructuredAppLogger(verbose: false),
+        roleLookup: (_) async => throw StateError('offline'),
+      );
+      addTearDown(repo.dispose);
+      addTearDown(fakeClient.close);
+
+      final account = await repo.refreshAccountRole();
+      expect(account.isGuest, isFalse);
+      expect(account.role, 'user');
+    });
   });
 }

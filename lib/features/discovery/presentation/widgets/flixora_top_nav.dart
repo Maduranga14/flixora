@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/pages/account_page.dart';
+import '../../../auth/presentation/providers/auth_providers.dart';
+import '../pages/watchlist_page.dart';
 import 'media_details_chrome.dart';
 
 /// Full-width horizontal navigation bar for desktop and tablet viewports.
@@ -13,7 +17,7 @@ class FlixoraTopNav extends StatelessWidget {
 
   /// Indices:
   /// 0 = Discover, 1 = Movies, 2 = TV Shows, 3 = Anime,
-  /// 4 = Watchlist, 5 = Search, 6 = Providers, 7 = About, 8 = Account.
+  /// 4 = Watchlist, 5 = Search, 6 = Providers, 7 = About, 8 = Dashboard.
   final int selectedIndex;
   final ValueChanged<int> onSelectIndex;
   final bool isAuthenticated;
@@ -127,13 +131,10 @@ class FlixoraTopNav extends StatelessWidget {
             onTap: () => onSelectIndex(7),
           ),
           const SizedBox(width: 4),
-          _NavIconAction(
-            tooltip: isAuthenticated ? 'Account (Signed In)' : 'Account (Guest)',
-            icon: isAuthenticated
-                ? Icons.person_rounded
-                : Icons.person_outline_rounded,
+          _UserMenuAction(
+            isAuthenticated: isAuthenticated,
             selected: selectedIndex == 8,
-            onTap: () => onSelectIndex(8),
+            onOpenDashboard: () => onSelectIndex(8),
           ),
         ],
       ),
@@ -203,6 +204,137 @@ class _NavTabItemState extends State<_NavTabItem> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UserMenuAction extends ConsumerWidget {
+  const _UserMenuAction({
+    required this.isAuthenticated,
+    required this.selected,
+    required this.onOpenDashboard,
+  });
+
+  final bool isAuthenticated;
+  final bool selected;
+  final VoidCallback onOpenDashboard;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return PopupMenuButton<String>(
+      tooltip: isAuthenticated
+          ? 'Dashboard & Sign Out (Signed In)'
+          : 'Dashboard & Sign In (Guest)',
+      color: DetailsColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: DetailsColors.border),
+      ),
+      offset: const Offset(0, 46),
+      onSelected: (value) async {
+        switch (value) {
+          case 'dashboard':
+            onOpenDashboard();
+            break;
+          case 'history':
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    const WatchlistPage(initialTab: LibraryTab.history),
+              ),
+            );
+            break;
+          case 'sign_in':
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const AccountPage()),
+            );
+            break;
+          case 'sign_out':
+            await ref.read(authControllerProvider.notifier).signOut();
+            break;
+        }
+      },
+      itemBuilder: (context) => [
+        const PopupMenuItem<String>(
+          value: 'dashboard',
+          child: Row(
+            children: [
+              Icon(
+                Icons.dashboard_outlined,
+                size: 18,
+                color: DetailsColors.primaryText,
+              ),
+              SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  'User Dashboard',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: DetailsColors.primaryText),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const PopupMenuItem<String>(
+          value: 'history',
+          child: Row(
+            children: [
+              Icon(
+                Icons.history_rounded,
+                size: 18,
+                color: DetailsColors.primaryText,
+              ),
+              SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  'Watch History',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: DetailsColors.primaryText),
+                ),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: isAuthenticated ? 'sign_out' : 'sign_in',
+          child: Row(
+            children: [
+              Icon(
+                isAuthenticated ? Icons.logout_rounded : Icons.login_rounded,
+                size: 18,
+                color: DetailsColors.primaryText,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  isAuthenticated ? 'Sign Out' : 'Sign In',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: DetailsColors.primaryText),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: selected
+              ? DetailsColors.accent.withValues(alpha: 0.16)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Icon(
+          isAuthenticated
+              ? Icons.person_rounded
+              : Icons.person_outline_rounded,
+          color: selected
+              ? DetailsColors.primaryText
+              : DetailsColors.secondaryText,
+          size: 20,
         ),
       ),
     );

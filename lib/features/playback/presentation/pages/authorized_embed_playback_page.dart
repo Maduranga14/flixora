@@ -1,0 +1,762 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../core/logging/app_logger.dart';
+import '../../../discovery/domain/media_item.dart';
+import '../../../embed_demo/presentation/widgets/cinematic_embed_chrome.dart';
+import '../../../embed_demo/presentation/widgets/embed_episode_drawer.dart';
+import '../../domain/authorized_embed_playback_config.dart';
+import '../embed/authorized_embed_controller.dart';
+import '../providers/playback_providers.dart';
+
+/// Builder hook allowing tests to inject a deterministic WebView host widget
+/// wired to [guard].
+typedef AuthorizedEmbedWebViewHostBuilder = Widget Function(
+  BuildContext context,
+  AuthorizedEmbedGuard guard,
+  VoidCallback onDisposeRegister,
+);
+
+/// Sandboxed, cinematic WebView playback page for explicitly selected,
+/// authorized `embeddedDeferred` sources on Android and Windows using
+/// `flutter_inappwebview`.
+///
+/// Restores the previous Flixora embed playback UI (16:9 centered stage,
+/// [CinematicTopBar], [CinematicFullscreenOverlay], [CinematicLoadingOverlay],
+/// [CinematicErrorPanel], provider switcher, and diagnostics) while keeping
+/// MediaKit direct playback and all embed security protections strictly intact.
+class AuthorizedEmbedPlaybackPage extends StatefulWidget {
+  const AuthorizedEmbedPlaybackPage({
+    super.key,
+    required this.config,
+    this.availableEmbedConfigs = const <AuthorizedEmbedPlaybackConfig>[],
+    this.tvId,
+    this.episodeConfigsLoader,
+    this.webViewHostBuilder,
+    this.logger,
+    this.loadTimeout = const Duration(seconds: 20),
+  });
+
+  final AuthorizedEmbedPlaybackConfig config;
+  final List<AuthorizedEmbedPlaybackConfig> availableEmbedConfigs;
+  final String? tvId;
+  final Future<List<AuthorizedEmbedPlaybackConfig>> Function(
+    EpisodeSummary episode,
+  )? episodeConfigsLoader;
+  final AuthorizedEmbedWebViewHostBuilder? webViewHostBuilder;
+  final AppLogger? logger;
+  final Duration loadTimeout;
+
+  /// Builds the hardened [InAppWebViewSettings] shared across Android and Windows.
+  @visibleForTesting
+  static InAppWebViewSettings buildInAppWebViewSettings(
+    AuthorizedEmbedPlaybackConfig config,
+  ) {
+    return InAppWebViewSettings(
+      incognito: true,
+      javaScriptEnabled: config.allowJavaScript,
+      domStorageEnabled: config.allowJavaScript,
+      databaseEnabled: config.allowJavaScript,
+      allowsInlineMediaPlayback: true,
+      javaScriptCanOpenWindowsAutomatically: false,
+      supportMultipleWindows: false,
+      allowFileAccess: false,
+      allowContentAccess: false,
+      allowFileAccessFromFileURLs: false,
+      allowUniversalAccessFromFileURLs: false,
+      mediaPlaybackRequiresUserGesture: false,
+      useShouldOverrideUrlLoading: true,
+      useOnDownloadStart: true,
+    );
+  }
+
+  @override
+  State<AuthorizedEmbedPlaybackPage> createState() =>
+      _AuthorizedEmbedPlaybackPageState();
+}
+
+class _AuthorizedEmbedPlaybackPageState
+    extends State<AuthorizedEmbedPlaybackPage> {
+  static const MethodChannel _windowFullscreenChannel = MethodChannel(
+    'flixora/window_fullscreen',
+  );
+
+  late AuthorizedEmbedPlaybackConfig _activeConfig;
+  late List<AuthorizedEmbedPlaybackConfig> _availableConfigs;
+  late AuthorizedEmbedGuard _guard;
+  bool _isFullscreen = false;
+  bool _overlayVisible = true;
+  bool _showEpisodes = false;
+  Timer? _overlayTimer;
+
+  InAppWebViewController? _inAppController;
+  int _reloadToken = 0;
+  final FocusNode _keyboardFocusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _activeConfig = widget.config;
+    _availableConfigs = widget.availableEmbedConfigs;
+    _initGuard();
+  }
+
+  void _initGuard() {
+    _guard = AuthorizedEmbedGuard(
+      config: _activeConfig,
+      logger: widget.logger ?? StructuredAppLogger(verbose: kDebugMode),
+      loadTimeout: widget.loadTimeout,
+    )..addListener(_onGuardChanged);
+  }
+
+  void _onGuardChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _bumpOverlayActivity() {
+    if (!_isFullscreen) return;
+    if (!_overlayVisible) {
+      setState(() => _overlayVisible = true);
+    }
+    _overlayTimer?.cancel();
+    _overlayTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _isFullscreen) {
+        setState(() => _overlayVisible = false);
+      }
+    });
+  }
+
+  Future<void> _disposePlatformWebViews() async {
+    final controller = _inAppController;
+    _inAppController = null;
+    if (controller != null) {
+      try {
+        await controller.stopLoading();
+        await controller.loadUrl(
+          urlRequest: URLRequest(url: WebUri('about:blank')),
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _switchConfig(AuthorizedEmbedPlaybackConfig next) async {
+    if (next.source.id == _activeConfig.source.id &&
+        next.source.uri == _activeConfig.source.uri) {
+      return;
+    }
+    await _disposePlatformWebViews();
+    _guard
+      ..removeListener(_onGuardChanged)
+      ..dispose();
+    if (!mounted) return;
+    setState(() {
+      _activeConfig = next;
+      _reloadToken++;
+      _initGuard();
+    });
+  }
+
+  Future<void> _selectEpisode(EpisodeSummary episode) async {
+    final tvId = widget.tvId;
+    if (tvId == null) return;
+    final List<AuthorizedEmbedPlaybackConfig> configs;
+    if (widget.episodeConfigsLoader != null) {
+      configs = await widget.episodeConfigsLoader!(episode);
+    } else {
+      final container = ProviderScope.containerOf(context, listen: false);
+      configs = await container.read(
+        authorizedEmbedConfigsProvider((
+          externalId: tvId,
+          provider: MetadataProviderId.tmdb,
+          mediaType: MediaType.tv,
+          title: episode.name.isNotEmpty
+              ? episode.name
+              : 'Episode ${episode.episodeNumber}',
+          seasonNumber: episode.seasonNumber,
+          episodeNumber: episode.episodeNumber,
+        )).future,
+      );
+    }
+    if (!mounted || configs.isEmpty) return;
+    final next = configs.firstWhere(
+      (c) => c.source.id == _activeConfig.source.id,
+      orElse: () => configs.first,
+    );
+    _availableConfigs = configs;
+    await _switchConfig(next);
+  }
+
+  Future<void> _retry() async {
+    if (!_guard.retry()) return;
+    final uri = _guard.initialUri;
+    if (uri == null) return;
+    if (_inAppController != null) {
+      await _inAppController!.loadUrl(
+        urlRequest: URLRequest(url: WebUri.uri(uri)),
+      );
+    } else {
+      setState(() => _reloadToken++);
+    }
+  }
+
+  Future<void> _setFullscreen(bool next) async {
+    if (_isFullscreen == next) return;
+    setState(() {
+      _isFullscreen = next;
+      _overlayVisible = true;
+    });
+    if (next) {
+      _bumpOverlayActivity();
+    } else {
+      _overlayTimer?.cancel();
+    }
+    if (Platform.isWindows) {
+      try {
+        await _windowFullscreenChannel.invokeMethod<void>(
+          'setFullscreen',
+          next,
+        );
+      } catch (_) {}
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(
+        next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    }
+  }
+
+  Future<void> _showProviderSwitcher() async {
+    final configs = _availableConfigs.isNotEmpty
+        ? _availableConfigs
+        : <AuthorizedEmbedPlaybackConfig>[_activeConfig];
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: CinematicColors.surface,
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
+                child: Text(
+                  'Switch Embed Provider',
+                  style: TextStyle(
+                    color: CinematicColors.primaryText,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const Divider(height: 1, color: CinematicColors.border),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: configs.length,
+                  separatorBuilder: (_, _) =>
+                      const Divider(height: 1, color: CinematicColors.border),
+                  itemBuilder: (ctx, index) {
+                    final cfg = configs[index];
+                    final selected = cfg.source.id == _activeConfig.source.id;
+                    return ListTile(
+                      leading: Icon(
+                        selected
+                            ? Icons.check_circle_rounded
+                            : Icons.play_circle_outline_rounded,
+                        color: selected
+                            ? CinematicColors.accent
+                            : CinematicColors.secondaryText,
+                      ),
+                      title: Text(
+                        cfg.source.providerName,
+                        style: const TextStyle(
+                          color: CinematicColors.primaryText,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Authorized Embed • ${cfg.source.license.name}',
+                        style: const TextStyle(
+                          color: CinematicColors.secondaryText,
+                          fontSize: 12,
+                        ),
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        unawaited(_switchConfig(cfg));
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showDiagnosticsSheet() async {
+    final events = _guard.securityEvents;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: CinematicColors.surface,
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Embed Security & Load Diagnostics',
+                  style: TextStyle(
+                    color: CinematicColors.primaryText,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Provider: ${_activeConfig.source.providerName} (${_activeConfig.source.id})\n'
+                  'Document Status: ${_guard.status.name} • Progress: ${_guard.progress}%\n'
+                  'JavaScript: ${_activeConfig.allowJavaScript ? "enabled (no bridge)" : "disabled"} • '
+                  'Subframes: ${_activeConfig.allowSubframeHttps ? "explicit allowlist" : "disabled"} '
+                  '• Blocked Subframes: ${_guard.blockedSubframeCount}\n'
+                  'Allowed Main Origins: ${_activeConfig.allowedOrigins.join(", ")}\n'
+                  'Allowed Subframe Origins: ${_activeConfig.allowedSubframeOrigins.isEmpty ? "none" : _activeConfig.allowedSubframeOrigins.join(", ")}\n'
+                  'Player Readiness: ${_guard.diagnosticSummary}',
+                  style: const TextStyle(
+                    color: CinematicColors.secondaryText,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Divider(height: 1, color: CinematicColors.border),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: events.isEmpty
+                      ? const Text(
+                          'No security or navigation events recorded yet.',
+                          style: TextStyle(
+                            color: CinematicColors.secondaryText,
+                            fontSize: 12,
+                          ),
+                        )
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: events.length,
+                          itemBuilder: (_, idx) {
+                            final ev = events[events.length - 1 - idx];
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Text(
+                                '[${ev.type.name}] ${ev.detail}',
+                                style: const TextStyle(
+                                  color: CinematicColors.primaryText,
+                                  fontSize: 11,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _overlayTimer?.cancel();
+    if (_isFullscreen) {
+      unawaited(_setFullscreen(false));
+    }
+    unawaited(_disposePlatformWebViews());
+    _keyboardFocusNode.dispose();
+    _guard
+      ..removeListener(_onGuardChanged)
+      ..dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = (_activeConfig.mediaTitle ?? '').trim().isNotEmpty
+        ? _activeConfig.mediaTitle!.trim()
+        : _activeConfig.source.providerName;
+    final epBadge = (_activeConfig.seasonNumber != null &&
+            _activeConfig.episodeNumber != null)
+        ? ' • S${_activeConfig.seasonNumber}E${_activeConfig.episodeNumber}'
+        : (_activeConfig.episodeNumber != null
+            ? ' • Ep ${_activeConfig.episodeNumber}'
+            : '');
+    final subtitle =
+        '${_activeConfig.source.providerName} • '
+        '${_activeConfig.source.license.name} • '
+        'Embedded WebView (Progress & Subtitles Unavailable)';
+
+    final hasError = _guard.status == EmbedPlaybackStatus.error ||
+        _guard.status == EmbedPlaybackStatus.crashed;
+
+    return PopScope(
+      canPop: !_isFullscreen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _isFullscreen) {
+          unawaited(_setFullscreen(false));
+        }
+      },
+      child: KeyboardListener(
+        focusNode: _keyboardFocusNode,
+        autofocus: true,
+        onKeyEvent: (event) {
+          if (event is KeyDownEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.escape &&
+                _isFullscreen) {
+              unawaited(_setFullscreen(false));
+            } else if (event.logicalKey == LogicalKeyboardKey.f11) {
+              unawaited(_setFullscreen(!_isFullscreen));
+            }
+          }
+        },
+        child: Scaffold(
+          backgroundColor: CinematicColors.background,
+          body: MouseRegion(
+            onHover: (_) => _bumpOverlayActivity(),
+            onEnter: (_) => _bumpOverlayActivity(),
+            child: SafeArea(
+              top: false,
+              bottom: false,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Stack(
+                      children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(
+                        opacity: _isFullscreen ? 0.0 : 1.0,
+                        duration: const Duration(milliseconds: 220),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: RadialGradient(
+                              center: Alignment.center,
+                              radius: 1.05,
+                              colors: [
+                                CinematicColors.accent.withValues(alpha: 0.08),
+                                CinematicColors.background,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: LayoutBuilder(
+                      builder: (context, viewport) {
+                        final isWide = viewport.maxWidth >= 960;
+                        final outerPadding = _isFullscreen
+                            ? EdgeInsets.zero
+                            : (isWide
+                                ? const EdgeInsets.fromLTRB(48, 74, 48, 36)
+                                : const EdgeInsets.fromLTRB(20, 66, 20, 20));
+                        final availW = math.max(
+                          0.0,
+                          viewport.maxWidth - outerPadding.horizontal,
+                        );
+                        final availH = math.max(
+                          0.0,
+                          viewport.maxHeight - outerPadding.vertical,
+                        );
+
+                        double targetW = availW;
+                        double targetH = availH;
+                        if (!_isFullscreen && availW > 0 && availH > 0) {
+                          targetW = math.min(availW, 1220.0);
+                          targetH = targetW / (16 / 9);
+                          if (targetH > availH) {
+                            targetH = availH;
+                            targetW = targetH * (16 / 9);
+                          }
+                        }
+
+                        return AnimatedPadding(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          padding: outerPadding,
+                          child: Center(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              width: targetW,
+                              height: targetH,
+                              decoration: _isFullscreen
+                                  ? const BoxDecoration(color: Colors.black)
+                                  : BoxDecoration(
+                                      color: Colors.black,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.08,
+                                        ),
+                                        width: 0.5,
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Color(0xB3000000),
+                                          blurRadius: 48,
+                                          offset: Offset(0, 20),
+                                        ),
+                                      ],
+                                    ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(
+                                  _isFullscreen ? 0 : 10,
+                                ),
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    Positioned.fill(
+                                      child: _buildWebViewSurface(context),
+                                    ),
+                                    if (_guard.status ==
+                                            EmbedPlaybackStatus.loading &&
+                                        !hasError)
+                                      Positioned.fill(
+                                        child: IgnorePointer(
+                                          child: CinematicLoadingOverlay(
+                                            title: '$title$epBadge',
+                                            providerName:
+                                                _activeConfig.source.providerName,
+                                            progress: _guard.progress,
+                                          ),
+                                        ),
+                                      ),
+                                    if (hasError)
+                                      Positioned.fill(
+                                        child: ColoredBox(
+                                          color: CinematicColors.background,
+                                          child: CinematicErrorPanel(
+                                            title: _guard.status ==
+                                                    EmbedPlaybackStatus.crashed
+                                                ? 'Embed Player Stopped'
+                                                : 'Unable to Load Stream',
+                                            summary: _guard.errorMessage ??
+                                                'Unable to load authorized embed.',
+                                            onRetry: () => unawaited(_retry()),
+                                            onReturn: () =>
+                                                Navigator.of(context).maybePop(),
+                                            onSwitchProvider:
+                                                _showProviderSwitcher,
+                                            onOpenDiagnostics:
+                                                _showDiagnosticsSheet,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (!_isFullscreen)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: SafeArea(
+                        bottom: false,
+                        child: CinematicTopBar(
+                          title: '$title$epBadge',
+                          subtitle: subtitle,
+                          horizontalPadding: 20,
+                          onBack: () => Navigator.of(context).maybePop(),
+                          onSwitchProvider: _showProviderSwitcher,
+                          onOpenDiagnostics: _showDiagnosticsSheet,
+                          onReload: () => unawaited(_retry()),
+                          onToggleFullscreen: () =>
+                              unawaited(_setFullscreen(true)),
+                          onToggleEpisodes: widget.tvId != null
+                              ? () => setState(
+                                    () => _showEpisodes = !_showEpisodes,
+                                  )
+                              : null,
+                          episodesOpen: _showEpisodes,
+                        ),
+                      ),
+                    ),
+                  if (_isFullscreen)
+                    CinematicFullscreenOverlay(
+                      visible: _overlayVisible,
+                      title: '$title$epBadge',
+                      subtitle: subtitle,
+                      onExitAndBack: () async {
+                        await _setFullscreen(false);
+                        if (context.mounted) {
+                          await Navigator.of(context).maybePop();
+                        }
+                      },
+                      onSwitchProvider: _showProviderSwitcher,
+                      onOpenDiagnostics: _showDiagnosticsSheet,
+                      onReload: () => unawaited(_retry()),
+                      onExitFullscreen: () => unawaited(_setFullscreen(false)),
+                      onToggleEpisodes: widget.tvId != null
+                          ? () => setState(
+                                () => _showEpisodes = !_showEpisodes,
+                              )
+                          : null,
+                      episodesOpen: _showEpisodes,
+                    ),
+                ],
+              ),
+            ),
+            if (_showEpisodes && widget.tvId != null)
+              EmbedEpisodeSidePanel(
+                tvId: widget.tvId!,
+                activeSeason: _activeConfig.seasonNumber ?? 1,
+                activeEpisode: _activeConfig.episodeNumber ?? 1,
+                onSelectEpisode: (ep) => unawaited(_selectEpisode(ep)),
+                onClose: () => setState(() => _showEpisodes = false),
+              ),
+          ],
+        ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWebViewSurface(BuildContext context) {
+    final uri = _guard.initialUri;
+    if (uri == null) {
+      return const SizedBox.shrink();
+    }
+
+    if (widget.webViewHostBuilder != null) {
+      return KeyedSubtree(
+        key: ValueKey<String>('custom_${_activeConfig.source.id}_$_reloadToken'),
+        child: widget.webViewHostBuilder!(
+          context,
+          _guard,
+          () => unawaited(_disposePlatformWebViews()),
+        ),
+      );
+    }
+
+    if (Platform.isAndroid || Platform.isWindows) {
+      if (InAppWebViewPlatform.instance == null) {
+        final msg = Platform.isWindows
+            ? 'Microsoft Edge WebView2 Runtime is required for embedded playback on Windows.'
+            : 'Android WebView runtime is unavailable.';
+        if (_guard.status == EmbedPlaybackStatus.loading) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _guard.onWebViewUnavailable(msg);
+          });
+        }
+        return Center(
+          child: Text(
+            msg,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70),
+          ),
+        );
+      }
+
+      return InAppWebView(
+        key: ValueKey<String>(
+          'inapp_${Platform.operatingSystem}_${_activeConfig.source.id}_$_reloadToken',
+        ),
+        initialUrlRequest: URLRequest(url: WebUri.uri(uri)),
+        initialSettings: AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(
+          _activeConfig,
+        ),
+        onWebViewCreated: (controller) {
+          _inAppController = controller;
+          _guard.onWebViewCreated();
+        },
+        onLoadStart: (_, _) => _guard.onPageStarted(),
+        onLoadStop: (_, _) => _guard.onPageFinished(),
+        onProgressChanged: (_, p) => _guard.onProgressChanged(p),
+        onReceivedError: (_, request, error) {
+          if (request.isForMainFrame == true) {
+            _guard.onWebResourceError(error.description);
+          }
+        },
+        onReceivedHttpError: (_, request, errorResponse) {
+          _guard.onReceivedHttpError(
+            statusCode: errorResponse.statusCode ?? 0,
+            isMainFrame: request.isForMainFrame ?? true,
+            url: request.url.uriValue,
+          );
+        },
+        onReceivedServerTrustAuthRequest: (_, _) async {
+          _guard.handleSslError();
+          return ServerTrustAuthResponse(
+            action: ServerTrustAuthResponseAction.CANCEL,
+          );
+        },
+        onCreateWindow: (_, createWindowAction) async {
+          return _guard.handlePopupRequest(
+            createWindowAction.request.url?.uriValue,
+          );
+        },
+        onDownloadStartRequest: (_, downloadRequest) {
+          _guard.handleDownloadRequest(downloadRequest.url.uriValue);
+        },
+        onPermissionRequest: (_, permissionRequest) async {
+          final allowed = _guard.handlePermissionRequest(
+            permissionRequest.resources.map((r) => r.toString()).toList(),
+          );
+          return PermissionResponse(
+            resources: permissionRequest.resources,
+            action: allowed
+                ? PermissionResponseAction.GRANT
+                : PermissionResponseAction.DENY,
+          );
+        },
+        onRenderProcessGone: (_, _) {
+          _guard.handleRendererCrash();
+        },
+        shouldOverrideUrlLoading: (_, navigationAction) async {
+          final allowed = _guard.handleNavigationRequest(
+            navigationAction.request.url?.uriValue,
+            isMainFrame: navigationAction.isForMainFrame,
+            isRedirect: navigationAction.isRedirect == true,
+          );
+          return allowed
+              ? NavigationActionPolicy.ALLOW
+              : NavigationActionPolicy.CANCEL;
+        },
+        onEnterFullscreen: (_) => unawaited(_setFullscreen(true)),
+        onExitFullscreen: (_) => unawaited(_setFullscreen(false)),
+      );
+    }
+
+    return const Center(
+      child: Text(
+        'Embedded WebView playback is only supported on Android and Windows.',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: Colors.white70),
+      ),
+    );
+  }
+}

@@ -21,13 +21,28 @@ class SupabaseAuthRepository implements AuthRepository {
     required GoTrueClient authClient,
     required this.logger,
     AuthFetchDiagnostic? Function()? readLastHttpDiagnostic,
+    this.roleLookup,
   })  : _auth = authClient,
         _readLastHttpDiagnostic = readLastHttpDiagnostic ?? _defaultReadDiag {
+    final initialUser = _auth.currentSession?.user;
+    if (initialUser != null) {
+      unawaited(_resolveAndEmitRole(initialUser));
+    }
     _subscription = _auth.onAuthStateChange.listen(
       (state) {
-        if (!_controller.isClosed) {
-          _controller.add(_mapUser(state.session?.user));
+        final user = state.session?.user;
+        if (user == null) {
+          _cachedRoleUserId = null;
+          _cachedRole = null;
+          if (!_controller.isClosed) {
+            _controller.add(const AuthAccount.guest());
+          }
+          return;
         }
+        if (!_controller.isClosed) {
+          _controller.add(_mapUser(user));
+        }
+        unawaited(_resolveAndEmitRole(user));
       },
       onError: (Object error, StackTrace st) {
         logger.warning('Auth', 'Auth state stream error', error, st);
@@ -38,6 +53,9 @@ class SupabaseAuthRepository implements AuthRepository {
   final GoTrueClient _auth;
   final AppLogger logger;
   final AuthFetchDiagnostic? Function() _readLastHttpDiagnostic;
+  final Future<String?> Function(String userId)? roleLookup;
+  String? _cachedRoleUserId;
+  String? _cachedRole;
 
   static AuthFetchDiagnostic? _defaultReadDiag() =>
       kDebugMode ? DiagnosticHttpClient.latestDiagnostic : null;
@@ -171,6 +189,37 @@ class SupabaseAuthRepository implements AuthRepository {
   }
 
   @override
+  Future<AuthAccount> refreshAccountRole() async {
+    final user = _auth.currentSession?.user;
+    if (user == null) {
+      _cachedRoleUserId = null;
+      _cachedRole = null;
+      const guest = AuthAccount.guest();
+      if (!_controller.isClosed) _controller.add(guest);
+      return guest;
+    }
+    return _resolveAndEmitRole(user);
+  }
+
+  Future<AuthAccount> _resolveAndEmitRole(User user) async {
+    final lookup = roleLookup;
+    if (lookup != null) {
+      try {
+        final rawRole = (await lookup(user.id))?.trim().toLowerCase();
+        _cachedRoleUserId = user.id;
+        _cachedRole = rawRole == 'admin' ? 'admin' : 'user';
+      } catch (e, st) {
+        logger.warning('Auth', 'Failed to resolve user role; defaulting to user', e, st);
+      }
+    }
+    final mapped = _mapUser(user);
+    if (!_controller.isClosed) {
+      _controller.add(mapped);
+    }
+    return mapped;
+  }
+
+  @override
   Future<void> dispose() async {
     await _subscription?.cancel();
     await _controller.close();
@@ -179,12 +228,13 @@ class SupabaseAuthRepository implements AuthRepository {
   AuthAccount _mapUser(User? user) {
     if (user == null) return const AuthAccount.guest();
     final metaName = user.userMetadata?['display_name']?.toString().trim();
-    final appRole = user.appMetadata['role']?.toString().trim();
+    final resolvedRole =
+        _cachedRoleUserId == user.id ? _cachedRole : 'user';
     return AuthAccount(
       id: user.id,
       email: user.email,
       displayName: (metaName != null && metaName.isNotEmpty) ? metaName : null,
-      role: (appRole != null && appRole.isNotEmpty) ? appRole : null,
+      role: resolvedRole,
       isGuest: false,
     );
   }

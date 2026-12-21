@@ -13,11 +13,39 @@ class SyncFlushResult {
   final String? errorMessage;
 }
 
+/// Live synchronization status snapshot for UI telemetry.
+class SyncStatusSnapshot {
+  const SyncStatusSnapshot({
+    this.isSyncing = false,
+    this.lastSuccessfulSyncAt,
+    this.lastError,
+  });
+
+  final bool isSyncing;
+  final DateTime? lastSuccessfulSyncAt;
+  final String? lastError;
+
+  SyncStatusSnapshot copyWith({
+    bool? isSyncing,
+    DateTime? lastSuccessfulSyncAt,
+    String? lastError,
+    bool clearError = false,
+  }) {
+    return SyncStatusSnapshot(
+      isSyncing: isSyncing ?? this.isSyncing,
+      lastSuccessfulSyncAt: lastSuccessfulSyncAt ?? this.lastSuccessfulSyncAt,
+      lastError: clearError ? null : (lastError ?? this.lastError),
+    );
+  }
+}
+
 /// Optional, replaceable cloud-sync port (Stage 5 Supabase adapter).
 ///
 /// Local features must operate without requiring an active implementation.
 abstract interface class CloudSyncPort {
   bool get isEnabled;
+  SyncStatusSnapshot get currentSyncStatus;
+  Stream<SyncStatusSnapshot> get syncStatusStream;
   Future<void> syncIfAvailable();
 
   /// Schedules a debounced background sync for the active authenticated account.
@@ -38,6 +66,12 @@ class NoOpCloudSyncPort implements CloudSyncPort {
 
   @override
   bool get isEnabled => false;
+
+  @override
+  SyncStatusSnapshot get currentSyncStatus => const SyncStatusSnapshot();
+
+  @override
+  Stream<SyncStatusSnapshot> get syncStatusStream => const Stream.empty();
 
   @override
   Future<void> syncIfAvailable() async {}

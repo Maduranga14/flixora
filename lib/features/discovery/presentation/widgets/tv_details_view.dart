@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../embed_demo/domain/embed_provider.dart';
-import '../../../embed_demo/domain/embed_url_builder.dart';
-import '../../../embed_demo/presentation/pages/embed_playback_page.dart';
-import '../../../embed_demo/presentation/providers/embed_demo_providers.dart';
+import '../../../playback/domain/authorized_embed_playback_config.dart';
+import '../../../playback/presentation/pages/authorized_embed_playback_page.dart';
 import '../../../playback/presentation/pages/playback_page.dart';
+import '../../../playback/presentation/providers/playback_providers.dart';
 import '../../domain/media_item.dart';
 import '../providers/discovery_providers.dart';
 import 'media_details_chrome.dart';
@@ -198,14 +197,6 @@ class _SeasonEpisodesExplorer extends ConsumerWidget {
     final episodesAsync = ref.watch(
       tvSeasonEpisodesProvider((tvId: tvId, seasonNumber: selectedSeason)),
     );
-    final embedProviders = ref.watch(embedProvidersProvider);
-    final activeTvProviders = embedProviders
-        .where(
-          (p) =>
-              p.enabled &&
-              p.supportedContentTypes.contains(EmbedContentType.tv),
-        )
-        .toList();
 
     final currentSeason = seasons.firstWhere(
       (s) => s.seasonNumber == selectedSeason,
@@ -311,35 +302,60 @@ class _SeasonEpisodesExplorer extends ConsumerWidget {
               separatorBuilder: (_, _) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 final ep = episodes[index];
-                return _EpisodeCard(
+                return _DynamicTvEpisodeCard(
+                  tvId: tvId,
                   episode: ep,
-                  onPlayEmbed: activeTvProviders.isEmpty
-                      ? null
-                      : () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => EmbedPlaybackPage(
-                                initialProvider: activeTvProviders.first,
-                                request: EmbedUrlRequest(
-                                  tmdbId: tvId,
-                                  contentType: EmbedContentType.tv,
-                                  season: ep.seasonNumber,
-                                  episode: ep.episodeNumber,
-                                ),
-                                availableProviders: embedProviders,
-                                title: ep.name.isNotEmpty
-                                    ? ep.name
-                                    : 'Episode ${ep.episodeNumber}',
-                              ),
-                            ),
-                          );
-                        },
                 );
               },
             );
           },
         ),
       ],
+    );
+  }
+}
+
+class _DynamicTvEpisodeCard extends ConsumerWidget {
+  const _DynamicTvEpisodeCard({
+    required this.tvId,
+    required this.episode,
+  });
+
+  final String tvId;
+  final EpisodeSummary episode;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final configs = ref.watch(
+      authorizedEmbedConfigsProvider(
+        (
+          externalId: tvId,
+          provider: MetadataProviderId.tmdb,
+          mediaType: MediaType.tv,
+          title: episode.name.isNotEmpty
+              ? episode.name
+              : 'Episode ${episode.episodeNumber}',
+          seasonNumber: episode.seasonNumber,
+          episodeNumber: episode.episodeNumber,
+        ),
+      ),
+    ).value ?? const <AuthorizedEmbedPlaybackConfig>[];
+
+    return _EpisodeCard(
+      episode: episode,
+      onPlayEmbed: configs.isEmpty
+          ? null
+          : () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AuthorizedEmbedPlaybackPage(
+                    config: configs.first,
+                    availableEmbedConfigs: configs,
+                    tvId: tvId,
+                  ),
+                ),
+              );
+            },
     );
   }
 }
