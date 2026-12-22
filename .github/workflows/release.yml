@@ -330,6 +330,12 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout release source for generated notes
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.release_tag }}
+          fetch-depth: 0
+
       - name: Download Windows release artifact
         uses: actions/download-artifact@v4
         with:
