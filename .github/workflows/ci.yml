@@ -1,4 +1,3 @@
-
 name: Flixora CI
 
 on:
@@ -8,6 +7,14 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   flutter-checks:
@@ -37,9 +44,33 @@ jobs:
       - name: Run automated tests
         run: flutter test --no-pub
 
+  deno-checks:
+    name: Supabase Edge Function Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: 'v2.9.9'
+
+      - name: Type-check Edge Functions
+        run: |
+          deno check \
+            supabase/functions/_shared/admin_guard.ts \
+            supabase/functions/_shared/admin_guard_test.ts \
+            supabase/functions/admin-provider-secret/index.ts \
+            supabase/functions/admin-test-provider/index.ts
+
+      - name: Run Edge Function unit tests
+        run: deno test --allow-env supabase/functions/_shared/admin_guard_test.ts
 
   windows-build:
-    name: Windows Build Verification
+    name: Windows Release Build (CI)
+    needs: [flutter-checks, deno-checks]
     runs-on: windows-latest
 
     steps:
@@ -59,13 +90,24 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build Windows application
-        run: flutter build windows --release
+      - name: Build Windows application (CI)
+        run: flutter build windows --release --dart-define=FLIXORA_ENV=release
 
+      - name: Package Windows Release ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "flixora-windows-x64-ci.zip" -Force
 
+      - name: Upload Windows CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flixora-windows-x64-ci
+          path: flixora-windows-x64-ci.zip
+          retention-days: 14
 
   android-build:
-    name: Android ARM64 Release Build
+    name: Android ARM64 Release Build (CI Unsigned)
+    needs: [flutter-checks, deno-checks]
     runs-on: ubuntu-latest
 
     steps:
@@ -91,5 +133,12 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build Android ARM64 APK
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Build Android ARM64 APK (CI debug-signed)
+        run: flutter build apk --release --target-platform android-arm64 --dart-define=FLIXORA_ENV=release
+
+      - name: Upload Android ARM64 CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flixora-android-arm64-ci-debug-signed
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
