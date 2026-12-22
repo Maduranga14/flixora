@@ -167,6 +167,41 @@ jobs:
           "$hash  $zipName" | Out-File -FilePath "$zipName.sha256" -Encoding ascii -NoNewline
           Add-Content -Path "$zipName.sha256" -Value "`n" -NoNewline
 
+      - name: Build Windows Installer (Inno Setup) and SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($null -eq $cmd) {
+              throw "Inno Setup compiler (ISCC.exe) not found after installation."
+            }
+            $iscc = $cmd.Source
+          }
+
+          $tag = "${{ needs.verify.outputs.release_tag }}"
+          $appVersion = $tag.TrimStart('v')
+          $setupName = "flixora-$tag-windows-x64-setup.exe"
+
+          & $iscc `
+            "/DMyAppVersion=$appVersion" `
+            "/DMyReleaseTag=$tag" `
+            "windows\installer\flixora.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path $setupName)) {
+            throw "Expected installer artifact '$setupName' was not produced."
+          }
+
+          $hash = (Get-FileHash -Path $setupName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $setupName" | Out-File -FilePath "$setupName.sha256" -Encoding ascii -NoNewline
+          Add-Content -Path "$setupName.sha256" -Value "`n" -NoNewline
+
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
@@ -174,6 +209,8 @@ jobs:
           path: |
             flixora-${{ needs.verify.outputs.release_tag }}-windows-x64.zip
             flixora-${{ needs.verify.outputs.release_tag }}-windows-x64.zip.sha256
+            flixora-${{ needs.verify.outputs.release_tag }}-windows-x64-setup.exe
+            flixora-${{ needs.verify.outputs.release_tag }}-windows-x64-setup.exe.sha256
           retention-days: 14
 
   build-android:
@@ -370,6 +407,7 @@ jobs:
           gh release create "${RELEASE_TAG}" \
             "release-assets/flixora-${RELEASE_TAG}-android-arm64.apk" \
             "release-assets/flixora-${RELEASE_TAG}-windows-x64.zip" \
+            "release-assets/flixora-${RELEASE_TAG}-windows-x64-setup.exe" \
             "release-assets/SHA256SUMS.txt" \
             --draft \
             ${PRERELEASE_FLAG} \
