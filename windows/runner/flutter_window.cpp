@@ -45,6 +45,79 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(is_fullscreen_));
         } else if (call.method_name() == "isFullscreen") {
           result->Success(flutter::EncodableValue(is_fullscreen_));
+        } else if (call.method_name() == "forwardWebViewKey") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          if (args == nullptr) {
+            result->Error("invalid_args", "Expected map argument.");
+            return;
+          }
+          auto vk_it = args->find(flutter::EncodableValue("vk"));
+          if (vk_it == args->end() || !std::holds_alternative<int>(vk_it->second)) {
+            result->Error("invalid_args", "Expected integer vk.");
+            return;
+          }
+          const int vk = std::get<int>(vk_it->second);
+          // Allowlist only safe player navigation/playback keys.
+          const bool allowed = (vk == VK_SPACE || vk == VK_RETURN ||
+                                vk == VK_LEFT || vk == VK_UP ||
+                                vk == VK_RIGHT || vk == VK_DOWN);
+          if (!allowed) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+
+          struct EnumCtx {
+            DWORD pid = 0;
+            HWND target = nullptr;
+          } ctx{GetCurrentProcessId(), nullptr};
+          EnumWindows(
+              [](HWND candidate, LPARAM lparam) -> BOOL {
+                auto* state = reinterpret_cast<EnumCtx*>(lparam);
+                DWORD win_pid = 0;
+                GetWindowThreadProcessId(candidate, &win_pid);
+                if (win_pid != state->pid) {
+                  return TRUE;
+                }
+                wchar_t cls[128] = {};
+                if (GetClassNameW(candidate, cls, 128) > 0 &&
+                    (wcscmp(cls, L"Chrome_WidgetWin_1") == 0 ||
+                     wcscmp(cls, L"Chrome_WidgetWin_0") == 0)) {
+                  state->target = candidate;
+                  return FALSE;
+                }
+                // Also check child windows of any owned/host window in this process.
+                EnumChildWindows(
+                    candidate,
+                    [](HWND child, LPARAM child_lparam) -> BOOL {
+                      wchar_t child_cls[128] = {};
+                      if (GetClassNameW(child, child_cls, 128) > 0 &&
+                          (wcscmp(child_cls, L"Chrome_WidgetWin_1") == 0 ||
+                           wcscmp(child_cls, L"Chrome_WidgetWin_0") == 0)) {
+                        reinterpret_cast<EnumCtx*>(child_lparam)->target = child;
+                        return FALSE;
+                      }
+                      return TRUE;
+                    },
+                    lparam);
+                return state->target == nullptr ? TRUE : FALSE;
+              },
+              reinterpret_cast<LPARAM>(&ctx));
+
+          if (ctx.target == nullptr) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+
+          const UINT scan = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
+          const LPARAM down_lparam = static_cast<LPARAM>(1 | (scan << 16));
+          const LPARAM up_lparam =
+              static_cast<LPARAM>(1 | (scan << 16) | (1 << 30) | (1 << 31));
+          PostMessageW(ctx.target, WM_KEYDOWN, static_cast<WPARAM>(vk), down_lparam);
+          if (vk == VK_SPACE || vk == VK_RETURN) {
+            PostMessageW(ctx.target, WM_CHAR, static_cast<WPARAM>(vk), down_lparam);
+          }
+          PostMessageW(ctx.target, WM_KEYUP, static_cast<WPARAM>(vk), up_lparam);
+          result->Success(flutter::EncodableValue(true));
         } else {
           result->NotImplemented();
         }

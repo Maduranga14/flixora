@@ -76,6 +76,9 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp>
   Widget build(BuildContext context) {
     ref.watch(connectivitySyncObserverProvider);
     ref.listen<String>(activeAccountIdProvider, (prev, next) {
+      if (next != prev) {
+        unawaited(ref.read(providerCatalogSyncProvider)());
+      }
       if (next != kGuestAccountId && next != prev) {
         _triggerSyncIfAuthenticated();
       }

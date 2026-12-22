@@ -98,7 +98,16 @@ class _AuthorizedEmbedPlaybackPageState
 
   InAppWebViewController? _inAppController;
   int _reloadToken = 0;
-  final FocusNode _keyboardFocusNode = FocusNode();
+  int _webViewGeneration = 0;
+  final FocusNode _keyboardFocusNode = FocusNode(
+    debugLabel: 'AuthorizedEmbedPageFocus',
+  );
+  final FocusScopeNode _chromeFocusScopeNode = FocusScopeNode(
+    debugLabel: 'AuthorizedEmbedChromeScope',
+  );
+  final FocusScopeNode _drawerFocusScopeNode = FocusScopeNode(
+    debugLabel: 'AuthorizedEmbedDrawerScope',
+  );
 
   @override
   void initState() {
@@ -106,6 +115,15 @@ class _AuthorizedEmbedPlaybackPageState
     _activeConfig = widget.config;
     _availableConfigs = widget.availableEmbedConfigs;
     _initGuard();
+    _restorePlayerFocus();
+  }
+
+  void _restorePlayerFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_keyboardFocusNode.hasPrimaryFocus) {
+        _keyboardFocusNode.requestFocus();
+      }
+    });
   }
 
   void _initGuard() {
@@ -133,16 +151,11 @@ class _AuthorizedEmbedPlaybackPageState
     });
   }
 
-  Future<void> _disposePlatformWebViews() async {
+  void _disposePlatformWebViews() {
     final controller = _inAppController;
     _inAppController = null;
     if (controller != null) {
-      try {
-        await controller.stopLoading();
-        await controller.loadUrl(
-          urlRequest: URLRequest(url: WebUri('about:blank')),
-        );
-      } catch (_) {}
+      unawaited(controller.stopLoading().catchError((_) {}));
     }
   }
 
@@ -151,16 +164,18 @@ class _AuthorizedEmbedPlaybackPageState
         next.source.uri == _activeConfig.source.uri) {
       return;
     }
-    await _disposePlatformWebViews();
+    _webViewGeneration++;
     _guard
       ..removeListener(_onGuardChanged)
       ..dispose();
+    _disposePlatformWebViews();
     if (!mounted) return;
     setState(() {
       _activeConfig = next;
       _reloadToken++;
       _initGuard();
     });
+    _restorePlayerFocus();
   }
 
   Future<void> _selectEpisode(EpisodeSummary episode) async {
@@ -191,6 +206,7 @@ class _AuthorizedEmbedPlaybackPageState
     );
     _availableConfigs = configs;
     await _switchConfig(next);
+    _restorePlayerFocus();
   }
 
   Future<void> _retry() async {
@@ -204,6 +220,7 @@ class _AuthorizedEmbedPlaybackPageState
     } else {
       setState(() => _reloadToken++);
     }
+    _restorePlayerFocus();
   }
 
   Future<void> _setFullscreen(bool next) async {
@@ -229,6 +246,54 @@ class _AuthorizedEmbedPlaybackPageState
         next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       );
     }
+    _restorePlayerFocus();
+  }
+
+  static int? _windowsVirtualKeyFor(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.space) return 0x20;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      return 0x0D;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) return 0x25;
+    if (key == LogicalKeyboardKey.arrowUp) return 0x26;
+    if (key == LogicalKeyboardKey.arrowRight) return 0x27;
+    if (key == LogicalKeyboardKey.arrowDown) return 0x28;
+    return null;
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    if (event.logicalKey == LogicalKeyboardKey.escape && _isFullscreen) {
+      unawaited(_setFullscreen(false));
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.f11) {
+      unawaited(_setFullscreen(!_isFullscreen));
+      return KeyEventResult.handled;
+    }
+
+    // Forward player keys only when focus is on the player (not in top-bar/drawer chrome).
+    if (Platform.isWindows &&
+        !_chromeFocusScopeNode.hasFocus &&
+        !_drawerFocusScopeNode.hasFocus &&
+        _keyboardFocusNode.hasFocus &&
+        _guard.status == EmbedPlaybackStatus.ready) {
+      final vk = _windowsVirtualKeyFor(event.logicalKey);
+      if (vk != null) {
+        unawaited(
+          _windowFullscreenChannel
+              .invokeMethod<bool>('forwardWebViewKey', <String, dynamic>{
+                'vk': vk,
+              })
+              .catchError((_) => false),
+        );
+        return KeyEventResult.handled;
+      }
+    }
+
+    return KeyEventResult.ignored;
   }
 
   Future<void> _showProviderSwitcher() async {
@@ -301,6 +366,7 @@ class _AuthorizedEmbedPlaybackPageState
         );
       },
     );
+    _restorePlayerFocus();
   }
 
   Future<void> _showDiagnosticsSheet() async {
@@ -310,7 +376,7 @@ class _AuthorizedEmbedPlaybackPageState
       backgroundColor: CinematicColors.surface,
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -378,19 +444,33 @@ class _AuthorizedEmbedPlaybackPageState
         );
       },
     );
+    _restorePlayerFocus();
   }
 
   @override
   void dispose() {
     _overlayTimer?.cancel();
     if (_isFullscreen) {
-      unawaited(_setFullscreen(false));
+      if (Platform.isWindows) {
+        unawaited(
+          _windowFullscreenChannel
+              .invokeMethod<void>('setFullscreen', false)
+              .catchError((_) {}),
+        );
+      } else {
+        unawaited(
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge),
+        );
+      }
     }
-    unawaited(_disposePlatformWebViews());
-    _keyboardFocusNode.dispose();
+    _webViewGeneration++;
     _guard
       ..removeListener(_onGuardChanged)
       ..dispose();
+    _inAppController = null;
+    _keyboardFocusNode.dispose();
+    _chromeFocusScopeNode.dispose();
+    _drawerFocusScopeNode.dispose();
     super.dispose();
   }
 
@@ -420,19 +500,10 @@ class _AuthorizedEmbedPlaybackPageState
           unawaited(_setFullscreen(false));
         }
       },
-      child: KeyboardListener(
+      child: Focus(
         focusNode: _keyboardFocusNode,
         autofocus: true,
-        onKeyEvent: (event) {
-          if (event is KeyDownEvent) {
-            if (event.logicalKey == LogicalKeyboardKey.escape &&
-                _isFullscreen) {
-              unawaited(_setFullscreen(false));
-            } else if (event.logicalKey == LogicalKeyboardKey.f11) {
-              unawaited(_setFullscreen(!_isFullscreen));
-            }
-          }
-        },
+        onKeyEvent: _handleKeyEvent,
         child: Scaffold(
           backgroundColor: CinematicColors.background,
           body: MouseRegion(
@@ -467,7 +538,15 @@ class _AuthorizedEmbedPlaybackPageState
                     ),
                   ),
                   Positioned.fill(
-                    child: LayoutBuilder(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (_) {
+                        if (_chromeFocusScopeNode.hasFocus ||
+                            _drawerFocusScopeNode.hasFocus) {
+                          _restorePlayerFocus();
+                        }
+                      },
+                      child: LayoutBuilder(
                       builder: (context, viewport) {
                         final isWide = viewport.maxWidth >= 960;
                         final outerPadding = _isFullscreen
@@ -576,65 +655,90 @@ class _AuthorizedEmbedPlaybackPageState
                         );
                       },
                     ),
+                    ),
                   ),
                   if (!_isFullscreen)
                     Positioned(
                       top: 0,
                       left: 0,
                       right: 0,
-                      child: SafeArea(
-                        bottom: false,
-                        child: CinematicTopBar(
-                          title: '$title$epBadge',
-                          subtitle: subtitle,
-                          horizontalPadding: 20,
-                          onBack: () => Navigator.of(context).maybePop(),
-                          onSwitchProvider: _showProviderSwitcher,
-                          onOpenDiagnostics: _showDiagnosticsSheet,
-                          onReload: () => unawaited(_retry()),
-                          onToggleFullscreen: () =>
-                              unawaited(_setFullscreen(true)),
-                          onToggleEpisodes: widget.tvId != null
-                              ? () => setState(
-                                    () => _showEpisodes = !_showEpisodes,
-                                  )
-                              : null,
-                          episodesOpen: _showEpisodes,
+                      child: FocusScope(
+                        node: _chromeFocusScopeNode,
+                        child: SafeArea(
+                          bottom: false,
+                          child: CinematicTopBar(
+                            title: '$title$epBadge',
+                            subtitle: subtitle,
+                            horizontalPadding: 20,
+                            onBack: () => Navigator.of(context).maybePop(),
+                            onSwitchProvider: _showProviderSwitcher,
+                            onOpenDiagnostics: _showDiagnosticsSheet,
+                            onReload: () => unawaited(_retry()),
+                            onToggleFullscreen: () =>
+                                unawaited(_setFullscreen(true)),
+                            onToggleEpisodes: widget.tvId != null
+                                ? () {
+                                    setState(
+                                      () => _showEpisodes = !_showEpisodes,
+                                    );
+                                    if (!_showEpisodes) {
+                                      _restorePlayerFocus();
+                                    }
+                                  }
+                                : null,
+                            episodesOpen: _showEpisodes,
+                          ),
                         ),
                       ),
                     ),
                   if (_isFullscreen)
-                    CinematicFullscreenOverlay(
-                      visible: _overlayVisible,
-                      title: '$title$epBadge',
-                      subtitle: subtitle,
-                      onExitAndBack: () async {
-                        await _setFullscreen(false);
-                        if (context.mounted) {
-                          await Navigator.of(context).maybePop();
-                        }
-                      },
-                      onSwitchProvider: _showProviderSwitcher,
-                      onOpenDiagnostics: _showDiagnosticsSheet,
-                      onReload: () => unawaited(_retry()),
-                      onExitFullscreen: () => unawaited(_setFullscreen(false)),
-                      onToggleEpisodes: widget.tvId != null
-                          ? () => setState(
-                                () => _showEpisodes = !_showEpisodes,
-                              )
-                          : null,
-                      episodesOpen: _showEpisodes,
+                    Positioned.fill(
+                      child: FocusScope(
+                        node: _chromeFocusScopeNode,
+                        child: Stack(
+                          children: [
+                            CinematicFullscreenOverlay(
+                              visible: _overlayVisible,
+                              title: '$title$epBadge',
+                              subtitle: subtitle,
+                              onExitAndBack: () async {
+                                await _setFullscreen(false);
+                                if (context.mounted) {
+                                  await Navigator.of(context).maybePop();
+                                }
+                              },
+                              onSwitchProvider: _showProviderSwitcher,
+                              onOpenDiagnostics: _showDiagnosticsSheet,
+                              onReload: () => unawaited(_retry()),
+                              onExitFullscreen: () =>
+                                  unawaited(_setFullscreen(false)),
+                              onToggleEpisodes: widget.tvId != null
+                                  ? () => setState(
+                                        () => _showEpisodes = !_showEpisodes,
+                                      )
+                                  : null,
+                              episodesOpen: _showEpisodes,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                 ],
               ),
             ),
             if (_showEpisodes && widget.tvId != null)
-              EmbedEpisodeSidePanel(
-                tvId: widget.tvId!,
-                activeSeason: _activeConfig.seasonNumber ?? 1,
-                activeEpisode: _activeConfig.episodeNumber ?? 1,
-                onSelectEpisode: (ep) => unawaited(_selectEpisode(ep)),
-                onClose: () => setState(() => _showEpisodes = false),
+              FocusScope(
+                node: _drawerFocusScopeNode,
+                child: EmbedEpisodeSidePanel(
+                  tvId: widget.tvId!,
+                  activeSeason: _activeConfig.seasonNumber ?? 1,
+                  activeEpisode: _activeConfig.episodeNumber ?? 1,
+                  onSelectEpisode: (ep) => unawaited(_selectEpisode(ep)),
+                  onClose: () {
+                    setState(() => _showEpisodes = false);
+                    _restorePlayerFocus();
+                  },
+                ),
               ),
           ],
         ),
@@ -657,7 +761,7 @@ class _AuthorizedEmbedPlaybackPageState
         child: widget.webViewHostBuilder!(
           context,
           _guard,
-          () => unawaited(_disposePlatformWebViews()),
+          _disposePlatformWebViews,
         ),
       );
     }
@@ -681,6 +785,7 @@ class _AuthorizedEmbedPlaybackPageState
         );
       }
 
+      final activeGeneration = _webViewGeneration;
       return InAppWebView(
         key: ValueKey<String>(
           'inapp_${Platform.operatingSystem}_${_activeConfig.source.id}_$_reloadToken',
@@ -690,39 +795,75 @@ class _AuthorizedEmbedPlaybackPageState
           _activeConfig,
         ),
         onWebViewCreated: (controller) {
+          if (activeGeneration != _webViewGeneration) return;
           _inAppController = controller;
           _guard.onWebViewCreated();
         },
-        onLoadStart: (_, _) => _guard.onPageStarted(),
-        onLoadStop: (_, _) => _guard.onPageFinished(),
-        onProgressChanged: (_, p) => _guard.onProgressChanged(p),
+        onLoadStart: (_, url) {
+          if (activeGeneration != _webViewGeneration) return;
+          _guard.onPageStarted(url: url?.uriValue, isMainFrame: true);
+        },
+        onLoadStop: (_, url) {
+          if (activeGeneration != _webViewGeneration) return;
+          _guard.onPageFinished(url: url?.uriValue);
+        },
+        onProgressChanged: (_, p) {
+          if (activeGeneration != _webViewGeneration) return;
+          _guard.onProgressChanged(p);
+        },
         onReceivedError: (_, request, error) {
-          if (request.isForMainFrame == true) {
-            _guard.onWebResourceError(error.description);
-          }
+          if (activeGeneration != _webViewGeneration) return;
+          _guard.onWebResourceError(
+            error.description,
+            isMainFrame: request.isForMainFrame ?? true,
+            isConnectionAborted:
+                error.type == WebResourceErrorType.CONNECTION_ABORTED ||
+                error.type == WebResourceErrorType.CANCELLED,
+            url: request.url.uriValue,
+          );
         },
         onReceivedHttpError: (_, request, errorResponse) {
+          if (activeGeneration != _webViewGeneration) return;
           _guard.onReceivedHttpError(
             statusCode: errorResponse.statusCode ?? 0,
             isMainFrame: request.isForMainFrame ?? true,
             url: request.url.uriValue,
           );
         },
+        onConsoleMessage: (_, consoleMessage) {
+          if (activeGeneration != _webViewGeneration) return;
+          if (consoleMessage.messageLevel == ConsoleMessageLevel.ERROR) {
+            _guard.onConsoleError(consoleMessage.message);
+          }
+        },
         onReceivedServerTrustAuthRequest: (_, _) async {
+          if (activeGeneration != _webViewGeneration) {
+            return ServerTrustAuthResponse(
+              action: ServerTrustAuthResponseAction.CANCEL,
+            );
+          }
           _guard.handleSslError();
           return ServerTrustAuthResponse(
             action: ServerTrustAuthResponseAction.CANCEL,
           );
         },
         onCreateWindow: (_, createWindowAction) async {
+          if (activeGeneration != _webViewGeneration) return false;
           return _guard.handlePopupRequest(
             createWindowAction.request.url?.uriValue,
           );
         },
         onDownloadStartRequest: (_, downloadRequest) {
+          if (activeGeneration != _webViewGeneration) return;
           _guard.handleDownloadRequest(downloadRequest.url.uriValue);
         },
         onPermissionRequest: (_, permissionRequest) async {
+          if (activeGeneration != _webViewGeneration) {
+            return PermissionResponse(
+              resources: permissionRequest.resources,
+              action: PermissionResponseAction.DENY,
+            );
+          }
           final allowed = _guard.handlePermissionRequest(
             permissionRequest.resources.map((r) => r.toString()).toList(),
           );
@@ -734,9 +875,13 @@ class _AuthorizedEmbedPlaybackPageState
           );
         },
         onRenderProcessGone: (_, _) {
+          if (activeGeneration != _webViewGeneration) return;
           _guard.handleRendererCrash();
         },
         shouldOverrideUrlLoading: (_, navigationAction) async {
+          if (activeGeneration != _webViewGeneration) {
+            return NavigationActionPolicy.CANCEL;
+          }
           final allowed = _guard.handleNavigationRequest(
             navigationAction.request.url?.uriValue,
             isMainFrame: navigationAction.isForMainFrame,

@@ -17,6 +17,9 @@ enum EmbedSecurityEventType {
   redirectBlocked,
   httpError,
   webResourceError,
+  subframeResourceError,
+  connectionAbortedSuppressed,
+  consoleError,
   loadTimeout,
   popupBlocked,
   downloadBlocked,
@@ -59,6 +62,7 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
   int _progress = 0;
   bool _disposed = false;
   Timer? _loadTimer;
+  Uri? _lastMainUrl;
   final List<EmbedSecurityEvent> _events = <EmbedSecurityEvent>[];
 
   EmbedPlaybackStatus get status => _status;
@@ -147,6 +151,25 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
 
   void _onLoadTimeout() {
     if (_disposed || _status != EmbedPlaybackStatus.loading) return;
+    // If DOMContentLoaded (>= 66%) already fired, a slow or blocked third-party
+    // subresource is stalling window.onload; reveal the already-parsed player
+    // instead of covering it with a fatal error screen.
+    if (_progress >= 66) {
+      _status = EmbedPlaybackStatus.ready;
+      _errorMessage = null;
+      _events.add(
+        EmbedSecurityEvent(
+          type: EmbedSecurityEventType.loadTimeout,
+          detail: 'load_timeout_after_dom_interactive (progress=$_progress)',
+        ),
+      );
+      _logWarning(
+        'load_timeout_after_dom_interactive provider=${config.source.id} progress=$_progress',
+      );
+      notifyListeners();
+      return;
+    }
+
     _status = EmbedPlaybackStatus.error;
     _errorMessage = 'Timed out waiting for embed page to load.';
     _events.add(
@@ -206,24 +229,37 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
     notifyListeners();
   }
 
-  void onPageStarted() {
-    if (_disposed || initialUri == null) return;
+  void onPageStarted({Uri? url, bool isMainFrame = true}) {
+    if (_disposed || initialUri == null || !isMainFrame) return;
+    final target = url ?? initialUri;
+    // Do not regress an already-ready document for duplicate/same-URL loadStart
+    // callbacks; only legitimate new main-frame navigations restart loading.
+    if (_status == EmbedPlaybackStatus.ready &&
+        (url == null || _sanitizeUri(url) == _sanitizeUri(_lastMainUrl))) {
+      return;
+    }
+    _lastMainUrl = target;
     _status = EmbedPlaybackStatus.loading;
     _errorMessage = null;
     _armLoadTimer();
     _events.add(
       EmbedSecurityEvent(
         type: EmbedSecurityEventType.loadStarted,
-        detail: _sanitizeUri(initialUri),
+        detail: _sanitizeUri(target),
       ),
     );
-    _logInfo('load_started provider=${config.source.id} url=${_sanitizeUri(initialUri)}');
+    _logInfo('load_started provider=${config.source.id} url=${_sanitizeUri(target)}');
     notifyListeners();
   }
 
-  void onPageFinished() {
+  void onPageFinished({Uri? url}) {
     if (_disposed || _status == EmbedPlaybackStatus.crashed) return;
     _cancelLoadTimer();
+    if (url != null) {
+      _lastMainUrl = url;
+    } else {
+      _lastMainUrl ??= initialUri;
+    }
     if (_errorMessage == null) {
       _status = EmbedPlaybackStatus.ready;
     }
@@ -239,12 +275,17 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
   }
 
   void onProgressChanged(int progress) {
-    if (_disposed) return;
+    if (_disposed ||
+        _status == EmbedPlaybackStatus.error ||
+        _status == EmbedPlaybackStatus.crashed) {
+      return;
+    }
     _progress = progress.clamp(0, 100);
     if (_progress >= 100 &&
         _status == EmbedPlaybackStatus.loading &&
         _errorMessage == null) {
       _cancelLoadTimer();
+      _lastMainUrl ??= initialUri;
       _status = EmbedPlaybackStatus.ready;
       _events.add(
         const EmbedSecurityEvent(
@@ -257,21 +298,104 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
     notifyListeners();
   }
 
-  void onWebResourceError(String description) {
+  void onWebResourceError(
+    String description, {
+    bool isMainFrame = true,
+    bool isConnectionAborted = false,
+    Uri? url,
+  }) {
     if (_disposed) return;
+    final cleanDesc = description.trim();
+    final sanitizedUrl = _sanitizeUri(url);
+
+    if (!isMainFrame) {
+      _events.add(
+        EmbedSecurityEvent(
+          type: EmbedSecurityEventType.subframeResourceError,
+          detail: 'main=false url=$sanitizedUrl desc=$cleanDesc',
+        ),
+      );
+      _logWarning(
+        'subframe_resource_error provider=${config.source.id} url=$sanitizedUrl desc=$cleanDesc',
+      );
+      notifyListeners();
+      return;
+    }
+
+    if (isConnectionAborted && _status == EmbedPlaybackStatus.ready) {
+      _events.add(
+        EmbedSecurityEvent(
+          type: EmbedSecurityEventType.connectionAbortedSuppressed,
+          detail: 'post_load_abort url=$sanitizedUrl desc=$cleanDesc',
+        ),
+      );
+      _logInfo(
+        'post_load_abort_suppressed provider=${config.source.id} url=$sanitizedUrl',
+      );
+      notifyListeners();
+      return;
+    }
+
     _cancelLoadTimer();
     _status = EmbedPlaybackStatus.error;
-    _errorMessage = description.trim().isEmpty
+    _errorMessage = cleanDesc.isEmpty
         ? 'Failed to load embedded player.'
-        : 'Failed to load embedded player: ${description.trim()}';
+        : 'Failed to load embedded player: $cleanDesc';
     _events.add(
       EmbedSecurityEvent(
         type: EmbedSecurityEventType.webResourceError,
-        detail: description.trim(),
+        detail: 'main=true url=$sanitizedUrl desc=$cleanDesc',
       ),
     );
-    _logWarning('web_resource_error provider=${config.source.id} desc=${description.trim()}');
+    _logWarning(
+      'web_resource_error provider=${config.source.id} url=$sanitizedUrl desc=$cleanDesc',
+    );
     notifyListeners();
+  }
+
+  /// Records a sanitized and truncated JavaScript console error without
+  /// failing the main document or leaking query parameters/tokens.
+  void onConsoleError(String message) {
+    if (_disposed) return;
+    final sanitized = _sanitizeConsoleMessage(message);
+    if (sanitized.isEmpty) return;
+    _events.add(
+      EmbedSecurityEvent(
+        type: EmbedSecurityEventType.consoleError,
+        detail: sanitized,
+      ),
+    );
+    _logWarning('console_error provider=${config.source.id} msg=$sanitized');
+    notifyListeners();
+  }
+
+  static String _sanitizeConsoleMessage(String raw) {
+    var msg = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (msg.isEmpty) return '';
+    // Strip query strings and fragments from any embedded URLs.
+    msg = msg.replaceAllMapped(
+      RegExp(r'https?://[^\s"<>]+', caseSensitive: false),
+      (m) {
+        final parsed = Uri.tryParse(m.group(0)!);
+        return parsed != null ? _sanitizeUri(parsed) : '<url>';
+      },
+    );
+    // Redact common credential/token key=value or Bearer patterns.
+    msg = msg.replaceAll(
+      RegExp(
+        r'(token|key|secret|password|auth|authorization)\s*[:=]\s*[^\s,;]+',
+        caseSensitive: false,
+      ),
+      r'$1=<redacted>',
+    );
+    msg = msg.replaceAll(
+      RegExp(r'Bearer\s+[A-Za-z0-9\-._~+/]+=*', caseSensitive: false),
+      'Bearer <redacted>',
+    );
+    if (msg.length > 160) {
+      msg = '${msg.substring(0, 157)}...';
+    }
+    return msg;
   }
 
   /// Records HTTP errors from the embedded WebView; main-frame 4xx/5xx errors
@@ -341,7 +465,7 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
     _logWarning(
       '${eventType.name} main=$isMainFrame redirect=$isRedirect url=$sanitized',
     );
-    if (isMainFrame) {
+    if (isMainFrame && _status != EmbedPlaybackStatus.ready) {
       _cancelLoadTimer();
       _status = EmbedPlaybackStatus.error;
       _errorMessage = isRedirect

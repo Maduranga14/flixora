@@ -23,6 +23,7 @@ import 'package:flixora/features/playback/presentation/pages/authorized_embed_pl
 import 'package:flixora/features/playback/presentation/pages/playback_page.dart';
 import 'package:flixora/features/playback/presentation/providers/playback_providers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -275,6 +276,30 @@ void main() {
       expect(guard.errorMessage, 'Timed out waiting for embed page to load.');
       expect(
         guard.securityEvents.any((e) => e.type == EmbedSecurityEventType.loadTimeout),
+        isTrue,
+      );
+    });
+
+    test('loadTimeout after 66% DOMContentLoaded reveals player instead of fatal error', () async {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+        loadTimeout: const Duration(milliseconds: 50),
+      );
+      addTearDown(guard.dispose);
+
+      guard.onProgressChanged(66);
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(guard.errorMessage, isNull);
+      expect(
+        guard.securityEvents.any(
+          (e) =>
+              e.type == EmbedSecurityEventType.loadTimeout &&
+              e.detail.contains('load_timeout_after_dom_interactive'),
+        ),
         isTrue,
       );
     });
@@ -652,6 +677,213 @@ void main() {
       expect(guards.length, 2);
       expect(guards.first.isDisposed, isTrue);
       expect(guards.last.initialUri.toString(), 'https://player.example.org/embed/tv/1399/1/2');
+    });
+
+    test('protects against stale callbacks after dispose and handles post-load CONNECTION_ABORTED, subframe errors, console errors, and main-frame navigations', () {
+      final guard = AuthorizedEmbedGuard(
+        config: buildConfig(),
+        logger: StructuredAppLogger(verbose: false),
+      );
+
+      // Subframe resource error does not fail main document.
+      guard.onWebResourceError(
+        'net::ERR_FAILED',
+        isMainFrame: false,
+        url: Uri.parse('https://cdn.example.org/sub.js?token=abc'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      expect(
+        guard.securityEvents.last.type,
+        EmbedSecurityEventType.subframeResourceError,
+      );
+      expect(guard.securityEvents.last.detail, isNot(contains('token=abc')));
+
+      // Pre-load CONNECTION_ABORTED is still fatal.
+      guard.onWebResourceError(
+        'net::ERR_ABORTED',
+        isMainFrame: true,
+        isConnectionAborted: true,
+        url: Uri.parse('https://player.example.org/embed/movie/550'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.error);
+
+      // Retry -> ready -> post-load CONNECTION_ABORTED is suppressed with diagnostic event.
+      expect(guard.retry(), isTrue);
+      guard.onPageStarted(
+        url: Uri.parse('https://player.example.org/embed/movie/550'),
+        isMainFrame: true,
+      );
+      guard.onPageFinished(
+        url: Uri.parse('https://player.example.org/embed/movie/550'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.ready);
+
+      guard.onWebResourceError(
+        'net::ERR_ABORTED',
+        isMainFrame: true,
+        isConnectionAborted: true,
+        url: Uri.parse('https://player.example.org/embed/movie/550?sid=secret'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(
+        guard.securityEvents.last.type,
+        EmbedSecurityEventType.connectionAbortedSuppressed,
+      );
+      expect(guard.securityEvents.last.detail, isNot(contains('sid=secret')));
+
+      // Post-ready blocked main-frame ad redirect is cancelled without tearing
+      // down the already-loaded player, and its resulting CONNECTION_ABORTED
+      // is suppressed.
+      final adAllowed = guard.handleNavigationRequest(
+        Uri.parse('https://ad.unapproved.example/click?id=99'),
+        isMainFrame: true,
+      );
+      expect(adAllowed, isFalse);
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(
+        guard.securityEvents.last.type,
+        EmbedSecurityEventType.navBlocked,
+      );
+      guard.onWebResourceError(
+        'Indicates that the connection was stopped.',
+        isMainFrame: true,
+        isConnectionAborted: true,
+        url: Uri.parse('https://player.example.org/embed/movie/550'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(
+        guard.securityEvents.last.type,
+        EmbedSecurityEventType.connectionAbortedSuppressed,
+      );
+
+      // Duplicate/same-URL onPageStarted does not regress ready -> loading.
+      guard.onPageStarted(
+        url: Uri.parse('https://player.example.org/embed/movie/550'),
+        isMainFrame: true,
+      );
+      expect(guard.status, EmbedPlaybackStatus.ready);
+
+      // Legitimate new main-frame URL updates state to loading, then ready.
+      guard.onPageStarted(
+        url: Uri.parse('https://player.example.org/embed/movie/550/v2'),
+        isMainFrame: true,
+      );
+      expect(guard.status, EmbedPlaybackStatus.loading);
+      guard.onPageFinished(
+        url: Uri.parse('https://player.example.org/embed/movie/550/v2'),
+      );
+      expect(guard.status, EmbedPlaybackStatus.ready);
+
+      // Console error is sanitized and truncated to <= 160 chars.
+      final longMsg =
+          'Uncaught Error at https://player.example.org/app.js?token=xyz123 '
+          'Bearer my_jwt_secret_token ${'x' * 200}';
+      guard.onConsoleError(longMsg);
+      final consoleEv = guard.securityEvents.last;
+      expect(consoleEv.type, EmbedSecurityEventType.consoleError);
+      expect(consoleEv.detail.length, lessThanOrEqualTo(160));
+      expect(consoleEv.detail, isNot(contains('xyz123')));
+      expect(consoleEv.detail, isNot(contains('my_jwt_secret_token')));
+
+      // Stale callbacks after dispose are ignored.
+      final eventsBeforeDispose = guard.securityEvents.length;
+      guard.dispose();
+      guard.onPageStarted(url: Uri.parse('https://player.example.org/x'));
+      guard.onPageFinished();
+      guard.onWebResourceError('fatal');
+      guard.onConsoleError('late error');
+      expect(guard.status, EmbedPlaybackStatus.ready);
+      expect(guard.securityEvents.length, eventsBeforeDispose + 1); // only disposed
+    });
+
+    testWidgets('handles F11/Escape fullscreen toggle and restores keyboard focus after sheets and provider switches', (tester) async {
+      final guards = <AuthorizedEmbedGuard>[];
+      final cfg1 = buildConfig();
+      final cfg2 = AuthorizedEmbedPlaybackConfig(
+        source: PlayableSource(
+          id: 'embed_2',
+          providerName: 'Embed Two',
+          type: SourceType.embeddedDeferred,
+          uri: Uri.parse('https://alt.example.org/embed/movie/550'),
+          label: 'Embed Two (Embed)',
+          license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+        ),
+        allowedOrigins: const <String>{'https://alt.example.org'},
+        mediaTitle: 'Fight Club',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthorizedEmbedPlaybackPage(
+            config: cfg1,
+            availableEmbedConfigs: <AuthorizedEmbedPlaybackConfig>[cfg1, cfg2],
+            webViewHostBuilder: (_, guard, _) {
+              if (!guards.contains(guard)) guards.add(guard);
+              return const ColoredBox(color: Colors.black);
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      // Page focus node should hold focus initially.
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'AuthorizedEmbedPageFocus');
+
+      // F11 enters fullscreen (hides CinematicTopBar, shows CinematicFullscreenOverlay).
+      await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+      await tester.pump();
+      expect(find.byType(CinematicTopBar), findsNothing);
+      expect(find.byType(CinematicFullscreenOverlay), findsOneWidget);
+
+      // Escape exits fullscreen cleanly.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CinematicTopBar), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'AuthorizedEmbedPageFocus');
+
+      // Opening and closing Diagnostics sheet via More options menu restores focus.
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('Diagnostics'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Embed Security & Load Diagnostics'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Embed Security & Load Diagnostics'))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'AuthorizedEmbedPageFocus');
+
+      // Switching provider disposes old guard without navBlocked and restores focus.
+      await tester.tap(find.byTooltip('Switch provider'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Embed Two'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(guards.length, 2);
+      expect(guards.first.isDisposed, isTrue);
+      expect(
+        guards.first.securityEvents.any((e) => e.type == EmbedSecurityEventType.navBlocked),
+        isFalse,
+      );
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'AuthorizedEmbedPageFocus');
+
+      // Clicking Reload in normal view restores focus to the page/player.
+      await tester.tap(find.byTooltip('Reload'));
+      await tester.pump();
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'AuthorizedEmbedPageFocus');
+
+      // Entering fullscreen and unmounting/popping directly must not throw
+      // setState() during dispose().
+      await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+      await tester.pump();
+      expect(find.byType(CinematicFullscreenOverlay), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(guards.last.isDisposed, isTrue);
     });
   });
 }
