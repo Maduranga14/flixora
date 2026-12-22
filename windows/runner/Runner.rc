@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "dev.flixora" "\0"
-            VALUE "FileDescription", "flixora" "\0"
+            VALUE "FileDescription", "Flixora" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "flixora" "\0"
+            VALUE "InternalName", "Flixora" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 dev.flixora. All rights reserved." "\0"
             VALUE "OriginalFilename", "flixora.exe" "\0"
-            VALUE "ProductName", "flixora" "\0"
+            VALUE "ProductName", "Flixora" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
