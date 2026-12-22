@@ -8,7 +8,7 @@
 
 ## 1. Live Database Schema, RLS & Permissions (PASS)
 
-Verified directly against `epumkfvewaoubkhsbhrc` via `supabase db query --linked --read-only`:
+Verified directly against `Linked Supabase project` via `supabase db query --linked --read-only`:
 
 - **RLS Enabled (`12/12` `public` tables):** `app_settings`, `audit_logs`, `authorized_playback_endpoints`, `favourites`, `profiles`, `provider_configs`, `provider_secrets`, `user_preferences`, `user_roles`, `watch_history`, `watch_progress`, `watchlist`.
 - **E2 / E3.1 Constraints Present Live:** `chk_endpoints_content_type`, `chk_endpoints_safe_api_base_url`, `chk_endpoints_safe_embed_template`, `chk_provider_configs_health_status`, `chk_provider_configs_public_settings_safe`.
