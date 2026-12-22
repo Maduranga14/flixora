@@ -277,17 +277,23 @@ jobs:
           APK_SHA256="$(echo "${VERIFY_OUT}" \
             | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' \
             | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
-          EXPECTED_SHA256="$(keytool -list -v \
+          if ! [[ "${APK_SHA256}" =~ ^[0-9A-F]{64}$ ]]; then
+            echo "::error::Unable to extract valid SHA-256 certificate fingerprint from APK."
+            exit 1
+          fi
+
+          EXPECTED_SHA256="$(keytool -exportcert -rfc \
             -keystore "${{ runner.temp }}/flixora-release.jks" \
             -storepass:env FLIXORA_KEYSTORE_PASSWORD \
             -alias "${FLIXORA_KEY_ALIAS}" \
-            | awk -F': ' '/^[[:space:]]*SHA256:/ {print $2; exit}' \
+            | openssl x509 -noout -fingerprint -sha256 \
+            | sed 's/^[^=]*=//' \
             | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
-
-          if ! [[ "${APK_SHA256}" =~ ^[0-9A-F]{64}$ ]] || ! [[ "${EXPECTED_SHA256}" =~ ^[0-9A-F]{64}$ ]]; then
-            echo "::error::Unable to extract valid SHA-256 certificate fingerprints."
+          if ! [[ "${EXPECTED_SHA256}" =~ ^[0-9A-F]{64}$ ]]; then
+            echo "::error::Unable to extract valid SHA-256 certificate fingerprint from release keystore."
             exit 1
           fi
+
           if [ "${APK_SHA256}" != "${EXPECTED_SHA256}" ]; then
             echo "::error::APK signing certificate fingerprint does not match the supplied release keystore."
             exit 1
