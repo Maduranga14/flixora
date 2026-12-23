@@ -234,7 +234,14 @@ class _AccountPageState extends ConsumerState<AccountPage> {
                       onPressed: () {
                         Navigator.of(context).push(
                           MaterialPageRoute<void>(
-                            builder: (_) => const AboutPage(),
+                            builder: (_) => Scaffold(
+                              backgroundColor: DetailsColors.background,
+                              appBar: AppBar(
+                                title: const Text('About Flixora'),
+                                backgroundColor: Colors.transparent,
+                              ),
+                              body: const AboutPage(showInlineHeader: false),
+                            ),
                           ),
                         );
                       },

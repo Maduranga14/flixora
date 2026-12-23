@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/providers.dart';
+import '../../../updates/presentation/widgets/software_updates_card.dart';
 
 class AboutPage extends ConsumerWidget {
-  const AboutPage({super.key});
+  const AboutPage({super.key, this.showInlineHeader = true});
+
+  final bool showInlineHeader;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -18,11 +21,13 @@ class AboutPage extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            AppBar(
-              title: const Text('About Flixora'),
-              automaticallyImplyLeading: false,
-            ),
-            const SizedBox(height: 8),
+            if (showInlineHeader) ...[
+              AppBar(
+                title: const Text('About Flixora'),
+                automaticallyImplyLeading: false,
+              ),
+              const SizedBox(height: 8),
+            ],
             Card(
               child: ListTile(
                 title: const Text('Environment & Platform'),
@@ -31,6 +36,8 @@ class AboutPage extends ConsumerWidget {
                 ),
               ),
             ),
+            const SizedBox(height: 12),
+            const SoftwareUpdatesCard(),
             const SizedBox(height: 12),
             Card(
               child: Padding(
