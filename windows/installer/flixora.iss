@@ -64,3 +64,7 @@ Name: "{autodesktop}\Flixora"; Filename: "{app}\flixora.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\flixora.exe"; Description: "{cm:LaunchProgram,Flixora}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\flixora.exe.WebView2"
+Type: dirifempty; Name: "{app}"
