@@ -15,6 +15,7 @@ import 'package:flixora/features/playback/data/dynamic/dynamic_embed_source_prov
 import 'package:flixora/features/playback/data/dynamic/dynamic_http_source_provider.dart';
 import 'package:flixora/features/playback/domain/authorized_embed_playback_config.dart';
 import 'package:flixora/features/playback/domain/dynamic_provider_spec.dart';
+import 'package:flixora/features/playback/domain/embed_origin_policy.dart';
 import 'package:flixora/features/playback/domain/playable_source.dart';
 import 'package:flixora/features/playback/domain/streaming_provider_registry.dart';
 import 'package:flixora/features/playback/domain/video_player_backend.dart';
@@ -24,6 +25,7 @@ import 'package:flixora/features/playback/presentation/pages/playback_page.dart'
 import 'package:flixora/features/playback/presentation/providers/playback_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -884,6 +886,283 @@ void main() {
       expect(find.byType(CinematicFullscreenOverlay), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(guards.last.isDisposed, isTrue);
+    });
+
+    test('buildInAppWebViewSettings configures popup blocking without disabling JavaScript', () {
+      final baseSource = PlayableSource(
+        id: 'embed_popups',
+        providerName: 'Embed Popups',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/movie/550'),
+        license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+      );
+
+      final blockedSettings = AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(
+        AuthorizedEmbedPlaybackConfig(
+          source: baseSource,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+          blockPopups: true,
+        ),
+      );
+      expect(blockedSettings.javaScriptEnabled, isTrue);
+      expect(blockedSettings.domStorageEnabled, isTrue);
+      expect(blockedSettings.javaScriptCanOpenWindowsAutomatically, isFalse);
+      expect(blockedSettings.supportMultipleWindows, isTrue);
+
+      final defaultSettings = AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(
+        AuthorizedEmbedPlaybackConfig(
+          source: baseSource,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+          blockPopups: false,
+        ),
+      );
+      expect(defaultSettings.javaScriptEnabled, isTrue);
+      expect(defaultSettings.javaScriptCanOpenWindowsAutomatically, isFalse);
+      expect(defaultSettings.supportMultipleWindows, isFalse);
+    });
+
+    test('AuthorizedEmbedGuard blocks popups, sanitizes URLs, and suppresses Windows follow-up load when blockPopups=true', () {
+      final source = PlayableSource(
+        id: 'embed_popups',
+        providerName: 'Embed Popups',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/movie/550'),
+        license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+      );
+
+      final enabledGuard = AuthorizedEmbedGuard(
+        config: AuthorizedEmbedPlaybackConfig(
+          source: source,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+          blockPopups: true,
+        ),
+        isWindowsOverride: true,
+      );
+      enabledGuard.onPageFinished(url: source.uri);
+
+      final sameOriginPopup = Uri.parse(
+        'https://player.example.org/popup?token=secret123',
+      );
+      expect(enabledGuard.handlePopupRequest(sameOriginPopup), isFalse);
+      expect(
+        enabledGuard.securityEvents.last.detail,
+        'https://player.example.org/popup?#',
+      );
+      expect(
+        enabledGuard.securityEvents.last.detail.contains('secret123'),
+        isFalse,
+      );
+      // Windows defaultBehaviour follow-up loadUrl for the popup must be suppressed
+      expect(
+        enabledGuard.handleNavigationRequest(
+          sameOriginPopup,
+          isMainFrame: true,
+        ),
+        isFalse,
+      );
+      // Legitimate ready player state remains intact
+      expect(enabledGuard.status, EmbedPlaybackStatus.ready);
+      enabledGuard.dispose();
+
+      // blockPopups=false preserves existing Windows follow-up navigation behavior
+      final disabledGuard = AuthorizedEmbedGuard(
+        config: AuthorizedEmbedPlaybackConfig(
+          source: source,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+          blockPopups: false,
+        ),
+        isWindowsOverride: true,
+      );
+      expect(disabledGuard.handlePopupRequest(sameOriginPopup), isFalse);
+      expect(
+        disabledGuard.handleNavigationRequest(
+          sameOriginPopup,
+          isMainFrame: true,
+        ),
+        isTrue,
+      );
+      disabledGuard.dispose();
+    });
+
+    test('buildInitialUserScripts attaches ad filter only when enabled and JS allowed, scoped to permitted origins', () {
+      final source = PlayableSource(
+        id: 'embed_ad_filter',
+        providerName: 'Embed Ad Filter',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/550'),
+        license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+      );
+
+      // Disabled by default -> no UserScripts
+      final disabled = AuthorizedEmbedPlaybackPage.buildInitialUserScripts(
+        AuthorizedEmbedPlaybackConfig(
+          source: source,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+        ),
+      );
+      expect(disabled, isEmpty);
+
+      // JavaScript disabled -> no UserScripts even if blockAdOverlays is true
+      final jsDisabledConfig = AuthorizedEmbedPlaybackConfig(
+        source: source,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        allowJavaScript: false,
+        blockAdOverlays: true,
+        adOverlaySelectors: const <String>['.ad-overlay'],
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.buildInitialUserScripts(jsDisabledConfig),
+        isEmpty,
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(jsDisabledConfig)
+            .javaScriptEnabled,
+        isFalse,
+      );
+
+      // Main-frame only when subframes are disabled
+      final mainOnlyScripts =
+          AuthorizedEmbedPlaybackPage.buildInitialUserScripts(
+        AuthorizedEmbedPlaybackConfig(
+          source: source,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+          blockAdOverlays: true,
+          adOverlaySelectors: const <String>['.ad-overlay'],
+        ),
+      );
+      expect(mainOnlyScripts.length, 1);
+      final mainScript = mainOnlyScripts.single;
+      expect(mainScript.groupName, 'flixora_ad_overlay_filter');
+      expect(mainScript.injectionTime, UserScriptInjectionTime.AT_DOCUMENT_START);
+      expect(mainScript.forMainFrameOnly, isTrue);
+      expect(
+        mainScript.allowedOriginRules,
+        const <String>{'https://player.example.org'},
+      );
+      expect(
+        mainScript.source,
+        contains('var allowedOrigins = ["https://player.example.org"];'),
+      );
+
+      // Permitted subframes enabled -> forMainFrameOnly=false and exact permitted origins
+      final subframeScripts =
+          AuthorizedEmbedPlaybackPage.buildInitialUserScripts(
+        AuthorizedEmbedPlaybackConfig(
+          source: source,
+          allowedOrigins: const <String>{'https://player.example.org'},
+          allowJavaScript: true,
+          allowSubframeHttps: true,
+          allowedSubframeOrigins: const <String>{'https://cdn-frame.example.org'},
+          blockAdOverlays: true,
+        ),
+      );
+      expect(subframeScripts.length, 1);
+      final subScript = subframeScripts.single;
+      expect(subScript.forMainFrameOnly, isFalse);
+      expect(
+        subScript.allowedOriginRules,
+        const <String>{
+          'https://player.example.org',
+          'https://cdn-frame.example.org',
+        },
+      );
+      expect(subScript.allowedOriginRules.contains('*'), isFalse);
+    });
+
+    test('enforces nested subframe origin policy, about:blank, dangerous schemes, and disposal safety', () {
+      const mainOrigins = <String>{'https://player.example.org'};
+      const subframeOrigins = <String>{'https://cdn-frame.example.org'};
+
+      // Explicitly authorized nested subframe origin allowed when enabled
+      expect(
+        EmbedOriginPolicy.isAllowedNavigation(
+          Uri.parse('https://cdn-frame.example.org/nested/player'),
+          isMainFrame: false,
+          allowedOrigins: mainOrigins,
+          allowSubframeHttps: true,
+          allowedSubframeOrigins: subframeOrigins,
+        ),
+        isTrue,
+      );
+
+      // Unauthorized nested third-party origins rejected
+      for (final bad in const <String>[
+        'https://stellardraftnexus.com/ad',
+        'https://pagedecipient.org/frame',
+        'https://mc.yandex.ru/pixel',
+        'http://cdn-frame.example.org/insecure',
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'blob:https://cdn-frame.example.org/123',
+        'file:///etc/passwd',
+      ]) {
+        expect(
+          EmbedOriginPolicy.isAllowedNavigation(
+            Uri.tryParse(bad),
+            isMainFrame: false,
+            allowedOrigins: mainOrigins,
+            allowSubframeHttps: true,
+            allowedSubframeOrigins: subframeOrigins,
+          ),
+          isFalse,
+          reason: '$bad must be blocked in nested subframes',
+        );
+      }
+
+      // about:blank preserved for subframes
+      expect(
+        EmbedOriginPolicy.isAllowedNavigation(
+          Uri.parse('about:blank'),
+          isMainFrame: false,
+          allowedOrigins: mainOrigins,
+          allowSubframeHttps: false,
+        ),
+        isTrue,
+      );
+
+      // Guard rejects unauthorized nested navigation and handles disposal safely
+      final guard = AuthorizedEmbedGuard(
+        config: AuthorizedEmbedPlaybackConfig(
+          source: PlayableSource(
+            id: 'embed_nested',
+            providerName: 'Embed Nested',
+            type: SourceType.embeddedDeferred,
+            uri: Uri.parse('https://player.example.org/embed/550'),
+            license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+          ),
+          allowedOrigins: mainOrigins,
+          allowJavaScript: true,
+          allowSubframeHttps: true,
+          allowedSubframeOrigins: subframeOrigins,
+        ),
+      );
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://stellardraftnexus.com/ad?token=secret'),
+          isMainFrame: false,
+        ),
+        isFalse,
+      );
+      expect(guard.blockedSubframeCount, 1);
+      expect(
+        guard.securityEvents.last.detail.contains('secret'),
+        isFalse,
+      );
+
+      guard.dispose();
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://cdn-frame.example.org/nested/player'),
+          isMainFrame: false,
+        ),
+        isFalse,
+      );
     });
   });
 }

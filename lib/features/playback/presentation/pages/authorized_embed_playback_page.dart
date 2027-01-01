@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -14,6 +15,7 @@ import '../../../embed_demo/presentation/widgets/cinematic_embed_chrome.dart';
 import '../../../embed_demo/presentation/widgets/embed_episode_drawer.dart';
 import '../../domain/authorized_embed_playback_config.dart';
 import '../embed/authorized_embed_controller.dart';
+import '../embed/embed_ad_overlay_filter_script_builder.dart';
 import '../providers/playback_providers.dart';
 
 /// Builder hook allowing tests to inject a deterministic WebView host widget
@@ -66,7 +68,7 @@ class AuthorizedEmbedPlaybackPage extends StatefulWidget {
       databaseEnabled: config.allowJavaScript,
       allowsInlineMediaPlayback: true,
       javaScriptCanOpenWindowsAutomatically: false,
-      supportMultipleWindows: false,
+      supportMultipleWindows: config.blockPopups,
       allowFileAccess: false,
       allowContentAccess: false,
       allowFileAccessFromFileURLs: false,
@@ -75,6 +77,46 @@ class AuthorizedEmbedPlaybackPage extends StatefulWidget {
       useShouldOverrideUrlLoading: true,
       useOnDownloadStart: true,
     );
+  }
+
+  /// Builds initial [UserScript]s for [AuthorizedEmbedPlaybackPage].
+  ///
+  /// Returns an empty list when JavaScript is disabled or when in-page ad
+  /// overlay filtering is not enabled for the provider.
+  @visibleForTesting
+  static List<UserScript> buildInitialUserScripts(
+    AuthorizedEmbedPlaybackConfig config,
+  ) {
+    final permittedOrigins = <String>{
+      ...config.allowedOrigins,
+      if (config.allowSubframeHttps) ...config.allowedSubframeOrigins,
+    };
+    if (kDebugMode) {
+      debugPrint(
+        '[FLIXORA_AD_DIAG_INIT] provider=${config.source.id} '
+        'allowJS=${config.allowJavaScript} '
+        'blockAdOverlays=${config.blockAdOverlays} '
+        'selectors=${config.adOverlaySelectors.length} '
+        'origins=${permittedOrigins.join(",")}',
+      );
+    }
+    if (!config.allowJavaScript) return const <UserScript>[];
+    final scriptSource =
+        EmbedAdOverlayFilterScriptBuilder.buildForConfig(config);
+    if (scriptSource == null) return const <UserScript>[];
+
+    final allowPermittedSubframes =
+        config.allowSubframeHttps && config.allowedSubframeOrigins.isNotEmpty;
+
+    return <UserScript>[
+      UserScript(
+        groupName: 'flixora_ad_overlay_filter',
+        source: scriptSource,
+        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        forMainFrameOnly: !allowPermittedSubframes,
+        allowedOriginRules: permittedOrigins,
+      ),
+    ];
   }
 
   @override
@@ -87,6 +129,9 @@ class _AuthorizedEmbedPlaybackPageState
   static const MethodChannel _windowFullscreenChannel = MethodChannel(
     'flixora/window_fullscreen',
   );
+  static const MethodChannel _windowsSubframePolicyChannel = MethodChannel(
+    'com.pichillilorenzo/flutter_inappwebview_manager',
+  );
 
   late AuthorizedEmbedPlaybackConfig _activeConfig;
   late List<AuthorizedEmbedPlaybackConfig> _availableConfigs;
@@ -94,6 +139,7 @@ class _AuthorizedEmbedPlaybackPageState
   bool _isFullscreen = false;
   bool _overlayVisible = true;
   bool _showEpisodes = false;
+  bool _windowsPolicySynced = false;
   Timer? _overlayTimer;
 
   InAppWebViewController? _inAppController;
@@ -115,7 +161,37 @@ class _AuthorizedEmbedPlaybackPageState
     _activeConfig = widget.config;
     _availableConfigs = widget.availableEmbedConfigs;
     _initGuard();
+    _windowsPolicySynced = !_needsWindowsSubframePolicySync();
+    if (!_windowsPolicySynced) {
+      unawaited(_syncWindowsSubframePolicy(_activeConfig));
+    }
     _restorePlayerFocus();
+  }
+
+  bool _needsWindowsSubframePolicySync() =>
+      Platform.isWindows &&
+      widget.webViewHostBuilder == null &&
+      InAppWebViewPlatform.instance != null;
+
+  Future<void> _syncWindowsSubframePolicy(
+    AuthorizedEmbedPlaybackConfig config,
+  ) async {
+    if (!_needsWindowsSubframePolicySync()) return;
+    try {
+      await _windowsSubframePolicyChannel.invokeMethod<void>(
+        'flixoraSetSubframePolicy',
+        <String, dynamic>{
+          'allowSubframeHttps': config.allowSubframeHttps,
+          'allowedSubframeOrigins': config.allowedSubframeOrigins.toList(),
+        },
+      );
+    } catch (_) {
+      // Safe fallback: native default remains fail-closed (allowSubframeHttps=false).
+    } finally {
+      if (mounted && !_windowsPolicySynced) {
+        setState(() => _windowsPolicySynced = true);
+      }
+    }
   }
 
   void _restorePlayerFocus() {
@@ -169,6 +245,9 @@ class _AuthorizedEmbedPlaybackPageState
       ..removeListener(_onGuardChanged)
       ..dispose();
     _disposePlatformWebViews();
+    if (_needsWindowsSubframePolicySync()) {
+      await _syncWindowsSubframePolicy(next);
+    }
     if (!mounted) return;
     setState(() {
       _activeConfig = next;
@@ -464,6 +543,17 @@ class _AuthorizedEmbedPlaybackPageState
       }
     }
     _webViewGeneration++;
+    if (_needsWindowsSubframePolicySync()) {
+      unawaited(
+        _windowsSubframePolicyChannel.invokeMethod<void>(
+          'flixoraSetSubframePolicy',
+          const <String, dynamic>{
+            'allowSubframeHttps': false,
+            'allowedSubframeOrigins': <String>[],
+          },
+        ).catchError((_) {}),
+      );
+    }
     _guard
       ..removeListener(_onGuardChanged)
       ..dispose();
@@ -785,6 +875,10 @@ class _AuthorizedEmbedPlaybackPageState
         );
       }
 
+      if (Platform.isWindows && !_windowsPolicySynced) {
+        return const SizedBox.shrink();
+      }
+
       final activeGeneration = _webViewGeneration;
       return InAppWebView(
         key: ValueKey<String>(
@@ -793,6 +887,9 @@ class _AuthorizedEmbedPlaybackPageState
         initialUrlRequest: URLRequest(url: WebUri.uri(uri)),
         initialSettings: AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(
           _activeConfig,
+        ),
+        initialUserScripts: UnmodifiableListView<UserScript>(
+          AuthorizedEmbedPlaybackPage.buildInitialUserScripts(_activeConfig),
         ),
         onWebViewCreated: (controller) {
           if (activeGeneration != _webViewGeneration) return;
@@ -832,6 +929,11 @@ class _AuthorizedEmbedPlaybackPageState
         },
         onConsoleMessage: (_, consoleMessage) {
           if (activeGeneration != _webViewGeneration) return;
+          if (kDebugMode &&
+              (consoleMessage.message.contains('[FLIXORA_AD_DIAG]') ||
+                  consoleMessage.message.contains('[FLIXORA_AD_DIAG_SKIP]'))) {
+            debugPrint(consoleMessage.message);
+          }
           if (consoleMessage.messageLevel == ConsoleMessageLevel.ERROR) {
             _guard.onConsoleError(consoleMessage.message);
           }

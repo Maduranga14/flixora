@@ -9,6 +9,9 @@ class AuthorizedEmbedPlaybackConfig {
     this.allowJavaScript = false,
     this.allowSubframeHttps = false,
     this.allowedSubframeOrigins = const <String>{},
+    this.blockPopups = false,
+    this.blockAdOverlays = false,
+    this.adOverlaySelectors = const <String>[],
     this.mediaTitle,
     this.seasonNumber,
     this.episodeNumber,
@@ -19,6 +22,9 @@ class AuthorizedEmbedPlaybackConfig {
   final bool allowJavaScript;
   final bool allowSubframeHttps;
   final Set<String> allowedSubframeOrigins;
+  final bool blockPopups;
+  final bool blockAdOverlays;
+  final List<String> adOverlaySelectors;
   final String? mediaTitle;
   final int? seasonNumber;
   final int? episodeNumber;

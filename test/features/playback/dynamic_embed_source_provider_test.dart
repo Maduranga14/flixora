@@ -545,6 +545,7 @@ void main() {
       expect(defaultCfg.allowJavaScript, isFalse);
       expect(defaultCfg.allowSubframeHttps, isFalse);
       expect(defaultCfg.allowedSubframeOrigins, isEmpty);
+      expect(defaultCfg.blockPopups, isFalse);
       expect(defaultCfg.allowedOrigins, contains('https://player.example.org'));
 
       // Intentional double-slash path segment must be preserved verbatim.
@@ -586,6 +587,9 @@ void main() {
             allowJavaScript: true,
             allowSubframeHttps: true,
             allowedSubframeOrigins: <String>['https://cdn-frame.example.org'],
+            blockPopups: true,
+            blockAdOverlays: true,
+            adOverlaySelectors: <String>['.ad-overlay', '#vpn-banner'],
           ),
         ),
         endpoints: const <AdminPlaybackEndpoint>[
@@ -617,6 +621,12 @@ void main() {
       expect(cfg.allowedSubframeOrigins, const <String>{
         'https://cdn-frame.example.org',
       });
+      expect(cfg.blockPopups, isTrue);
+      expect(cfg.blockAdOverlays, isTrue);
+      expect(
+        cfg.adOverlaySelectors,
+        const <String>['.ad-overlay', '#vpn-banner'],
+      );
     });
   });
 }

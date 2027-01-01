@@ -117,7 +117,10 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
   late final TextEditingController _animeEmbedTplController;
   late final TextEditingController _allowedOriginsController;
   late final TextEditingController _allowedSubframeOriginsController;
+  late final TextEditingController _adOverlaySelectorsController;
   late bool _embedAllowJavaScript;
+  late bool _embedBlockPopups;
+  late bool _embedBlockAdOverlays;
   late bool _embedAllowSubframeHttps;
   late _FeedControllers _movieNewFeed;
   late _FeedControllers _movieAddFeed;
@@ -283,7 +286,15 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
           (parsedSpec?.embedTemplate?.allowedSubframeOrigins ?? const <String>[])
               .join(', '),
     );
+    _adOverlaySelectorsController = TextEditingController(
+      text:
+          (parsedSpec?.embedTemplate?.adOverlaySelectors ?? const <String>[])
+              .join('\n'),
+    );
     _embedAllowJavaScript = parsedSpec?.embedTemplate?.allowJavaScript ?? false;
+    _embedBlockPopups = parsedSpec?.embedTemplate?.blockPopups ?? false;
+    _embedBlockAdOverlays =
+        parsedSpec?.embedTemplate?.blockAdOverlays ?? false;
     _embedAllowSubframeHttps =
         parsedSpec?.embedTemplate?.allowSubframeHttps ?? false;
 
@@ -349,6 +360,7 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
     _animeEmbedTplController.dispose();
     _allowedOriginsController.dispose();
     _allowedSubframeOriginsController.dispose();
+    _adOverlaySelectorsController.dispose();
     _movieNewFeed.dispose();
     _movieAddFeed.dispose();
     _tvNewFeed.dispose();
@@ -545,11 +557,20 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
         });
         return;
       }
+      final adSelectors = _adOverlaySelectorsController.text
+          .split('\n')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
       settingsMap['embed_template'] = <String, dynamic>{
         'require_authorized_endpoint': true,
         'default_source_type': 'embedded_deferred',
         if (origins.isNotEmpty) 'allowed_origins': origins,
         if (_embedAllowJavaScript) 'allow_javascript': true,
+        if (_embedBlockPopups) 'block_popups': true,
+        if (_embedBlockAdOverlays) 'block_ad_overlays': true,
+        if (_embedBlockAdOverlays && adSelectors.isNotEmpty)
+          'ad_overlay_selectors': adSelectors,
         if (_embedAllowSubframeHttps) 'allow_subframe_https': true,
         if (subframeOrigins.isNotEmpty)
           'allowed_subframe_origins': subframeOrigins,
@@ -1307,6 +1328,65 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
                       onChanged: (v) =>
                           setState(() => _embedAllowJavaScript = v),
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Block Popups',
+                        style: TextStyle(
+                          color: DetailsColors.primaryText,
+                          fontSize: 13,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Prevent embedded pages from opening unwanted popup windows. JavaScript remains enabled.',
+                        style: TextStyle(
+                          color: DetailsColors.secondaryText,
+                          fontSize: 12,
+                        ),
+                      ),
+                      value: _embedBlockPopups,
+                      onChanged: (v) =>
+                          setState(() => _embedBlockPopups = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Block Advertisement Overlays',
+                        style: TextStyle(
+                          color: DetailsColors.primaryText,
+                          fontSize: 13,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Attempt to hide unwanted promotional overlays inside the embedded player while protecting video controls.',
+                        style: TextStyle(
+                          color: DetailsColors.secondaryText,
+                          fontSize: 12,
+                        ),
+                      ),
+                      value: _embedBlockAdOverlays,
+                      onChanged: (v) =>
+                          setState(() => _embedBlockAdOverlays = v),
+                    ),
+                    if (_embedBlockAdOverlays)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: TextFormField(
+                          controller: _adOverlaySelectorsController,
+                          minLines: 2,
+                          maxLines: 4,
+                          style: const TextStyle(
+                            color: DetailsColors.primaryText,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Additional Advertisement Selectors',
+                            helperText:
+                                'One CSS selector per line. Target advertisement containers, not the video player or its controls.',
+                            helperMaxLines: 2,
+                            hintText: '.ad-overlay\n#vpn-banner',
+                          ),
+                        ),
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(

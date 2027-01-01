@@ -219,17 +219,21 @@ class DynamicProviderSpecValidator {
             ),
           );
         }
-        if (embed.allowedSubframeOrigins.length > 5 ||
+        if (embed.allowedSubframeOrigins.length > 30 ||
             embed.allowedSubframeOrigins.any(
               (o) => !isExactSafeHttpsOrigin(o),
             )) {
           return const FailureResult<DynamicProviderSpec>(
             ValidationFailure(
               message:
-                  'allowed_subframe_origins must contain <= 5 exact safe HTTPS origins (no paths, queries, or credentials).',
+                  'allowed_subframe_origins must contain <= 30 exact safe HTTPS origins (no paths, queries, or credentials).',
               code: 'unsafe_allowed_origin',
             ),
           );
+        }
+        final adSelErr = _validateAdOverlaySelectors(embed.adOverlaySelectors);
+        if (adSelErr != null) {
+          return FailureResult<DynamicProviderSpec>(adSelErr);
         }
     }
 
@@ -574,6 +578,176 @@ class DynamicProviderSpecValidator {
       for (final item in node) {
         final nested = _findForbiddenSecretKey(item);
         if (nested != null) return nested;
+      }
+    }
+    return null;
+  }
+
+  static const int maxAdOverlaySelectors = 20;
+  static const int maxAdOverlaySelectorLength = 160;
+  static const int maxAdOverlaySelectorsTotalLength = 2048;
+  static const int maxAdOverlaySelectorSegments = 5;
+
+  static final RegExp _selectorSegmentPattern = RegExp(
+    r'^(?:[a-zA-Z][a-zA-Z0-9-]{0,15})?(?:#[a-zA-Z_-][a-zA-Z0-9_-]*|\.[a-zA-Z_-][a-zA-Z0-9_-]*|\[[a-zA-Z][a-zA-Z0-9_-]*(?:[*^$|~]?=(?:"[^"\\<>{};`\x00-\x1F\x7F]+"|'
+    r"'[^'\\<>{};`\x00-\x1F\x7F]+'"
+    r'))?\])+$',
+  );
+  static final RegExp _selectorTagPrefixPattern = RegExp(
+    r'^([a-zA-Z][a-zA-Z0-9-]*)',
+  );
+  static final RegExp _disallowedSelectorCharsPattern = RegExp(
+    r'[\\\r\n\t\f\v\x00-\x1F\x7F\u00A0\u2000-\u200B\uFEFF]',
+  );
+  static const Set<String> _protectedSelectorTags = <String>{
+    'video',
+    'audio',
+    'source',
+    'track',
+    'html',
+    'body',
+    'head',
+  };
+  static const List<String> _protectedPlayerTokens = <String>[
+    '#player',
+    '.player',
+    '.video-player',
+    '.vjs-',
+    '.jw-',
+    '.plyr',
+    '.plyr__',
+    '.plyr-',
+    '.shaka-',
+    '.controls',
+    '.fullscreen',
+    '.subtitle',
+    '.subtitles',
+    '.captions',
+    '.seek',
+    '.volume',
+    '.quality',
+  ];
+  static const List<String> _protectedAttrTokens = <String>[
+    'player',
+    'vjs-',
+    'jw-',
+    'plyr',
+    'shaka-',
+    'control-bar',
+    'fullscreen',
+    'subtitle',
+    'caption',
+  ];
+
+  /// Validates a single CSS selector for `embed_template.ad_overlay_selectors`
+  /// using a strict allowlist grammar and player-container safeguards.
+  static bool isSafeAdOverlaySelector(String rawSelector) {
+    final selector = rawSelector.trim();
+    if (selector.isEmpty || selector.length > maxAdOverlaySelectorLength) {
+      return false;
+    }
+    if (_disallowedSelectorCharsPattern.hasMatch(selector)) {
+      return false;
+    }
+    final lower = selector.toLowerCase();
+    if (lower.contains('javascript:') ||
+        lower.contains('data:') ||
+        lower.contains('vbscript:') ||
+        lower.contains('expression(') ||
+        lower.contains('url(') ||
+        lower.contains('/*') ||
+        lower.contains('*/') ||
+        selector.contains(',') ||
+        RegExp(r'\*(?!=)').hasMatch(selector) ||
+        selector.contains(':') ||
+        selector.contains('<') ||
+        selector.contains('>') && !_hasValidCombinatorsOnly(selector)) {
+      return false;
+    }
+
+    // Split on descendant / child / sibling combinators outside quotes.
+    final normalized = selector.replaceAllMapped(
+      RegExp(r' *([>+~]) *'),
+      (m) => ' ${m.group(1)} ',
+    );
+    final parts = normalized.split(RegExp(r' +'));
+    var segmentCount = 0;
+    for (final part in parts) {
+      if (part == '>' || part == '+' || part == '~') {
+        if (segmentCount == 0) return false;
+        continue;
+      }
+      if (!_selectorSegmentPattern.hasMatch(part)) {
+        return false;
+      }
+      final tagMatch = _selectorTagPrefixPattern.firstMatch(part);
+      if (tagMatch != null &&
+          _protectedSelectorTags.contains(tagMatch.group(1)!.toLowerCase())) {
+        return false;
+      }
+      segmentCount++;
+      if (segmentCount > maxAdOverlaySelectorSegments) {
+        return false;
+      }
+    }
+    if (segmentCount == 0) return false;
+
+    for (final token in _protectedPlayerTokens) {
+      if (lower == token ||
+          lower.endsWith(token) ||
+          lower.contains('$token ') ||
+          lower.contains('$token.') ||
+          lower.contains('$token#') ||
+          lower.contains('$token[')) {
+        return false;
+      }
+      if ((token.endsWith('-') || token.endsWith('__')) &&
+          lower.contains(token)) {
+        return false;
+      }
+    }
+
+    if (lower.contains('[')) {
+      for (final attrToken in _protectedAttrTokens) {
+        if (lower.contains(attrToken)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  static bool _hasValidCombinatorsOnly(String selector) {
+    // Allow '>' only when used as a CSS child combinator between valid tokens,
+    // never as part of HTML-like tags (<...>).
+    return !selector.contains('<');
+  }
+
+  static ValidationFailure? _validateAdOverlaySelectors(
+    List<String> selectors,
+  ) {
+    if (selectors.length > maxAdOverlaySelectors) {
+      return const ValidationFailure(
+        message: 'ad_overlay_selectors must contain <= 20 selectors.',
+        code: 'too_many_ad_selectors',
+      );
+    }
+    var totalLen = 0;
+    for (final sel in selectors) {
+      totalLen += sel.length;
+      if (totalLen > maxAdOverlaySelectorsTotalLength) {
+        return const ValidationFailure(
+          message: 'ad_overlay_selectors exceeds maximum total length.',
+          code: 'ad_selectors_too_large',
+        );
+      }
+      if (!isSafeAdOverlaySelector(sel)) {
+        return const ValidationFailure(
+          message:
+              'ad_overlay_selectors contains an invalid, unsafe, or overly broad selector.',
+          code: 'unsafe_ad_overlay_selector',
+        );
       }
     }
     return null;

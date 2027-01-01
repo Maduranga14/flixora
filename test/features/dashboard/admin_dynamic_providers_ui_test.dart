@@ -741,6 +741,493 @@ void main() {
       ),
     );
   });
+
+  testWidgets(
+      'shows Block Popups toggle only for dynamic_embed_template, defaults to false, and saves block_popups',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final repo = _FakeDynamicAdminRepository();
+    addTearDown(db.close);
+
+    await tester.pumpWidget(_buildAdminTestApp(db: db, repo: repo));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add Provider'));
+    await tester.pumpAndSettle();
+
+    // Hidden for native mode
+    expect(find.text('Block Popups'), findsNothing);
+
+    // Hidden for dynamic_http_json mode
+    await tester.ensureVisible(find.byKey(const Key('integration_type_dropdown')));
+    await tester.tap(find.byKey(const Key('integration_type_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('dynamic_http_json (REST/JSON)').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Block Popups'), findsNothing);
+
+    // Visible for dynamic_embed_template mode and defaults to false
+    await tester.ensureVisible(find.byKey(const Key('integration_type_dropdown')));
+    await tester.tap(find.byKey(const Key('integration_type_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('dynamic_embed_template (Embed/Feeds)').last);
+    await tester.pumpAndSettle();
+
+    final blockPopupsFinder = find.widgetWithText(SwitchListTile, 'Block Popups');
+    await tester.ensureVisible(blockPopupsFinder);
+    expect(blockPopupsFinder, findsOneWidget);
+    expect(
+      find.text(
+        'Prevent embedded pages from opening unwanted popup windows. JavaScript remains enabled.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<SwitchListTile>(blockPopupsFinder).value,
+      isFalse,
+    );
+
+    // Fill required fields and enable Block Popups
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Provider ID'),
+      'embed_popup_blocked',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Provider Name'),
+      'Popup Blocked Embed',
+    );
+    await tester.ensureVisible(find.widgetWithText(FilterChip, 'tv'));
+    await tester.tap(find.widgetWithText(FilterChip, 'tv'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'API Base URL (HTTPS)'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'API Base URL (HTTPS)'),
+      'https://player.example.org',
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'Movie Embed URL Template'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Movie Embed URL Template'),
+      'https://player.example.org/embed/movie/{tmdb_id}',
+    );
+
+    await tester.ensureVisible(blockPopupsFinder);
+    await tester.tap(blockPopupsFinder);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SwitchListTile>(blockPopupsFinder).value,
+      isTrue,
+    );
+
+    await tester.tap(find.text('Create Provider'));
+    await tester.pumpAndSettle();
+
+    expect(repo.providers.length, 1);
+    final embedTemplate =
+        repo.providers.first.publicSettings['embed_template']
+            as Map<String, dynamic>;
+    expect(embedTemplate['block_popups'], isTrue);
+    expect(embedTemplate['require_authorized_endpoint'], isTrue);
+    expect(embedTemplate['default_source_type'], 'embedded_deferred');
+  });
+
+  testWidgets(
+      'editing dynamic_embed_template loads saved block_popups and preserves other fields when disabled',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final repo = _FakeDynamicAdminRepository();
+    repo.providers.add(
+      const AdminProviderConfig(
+        id: 'embed_popup_edit',
+        name: 'Popup Edit Embed',
+        enabled: true,
+        supportedTypes: <String>['movie'],
+        supportedFormats: <String>['embedded_deferred'],
+        publicSettings: <String, dynamic>{
+          'spec_version': '1.0',
+          'integration_type': 'dynamic_embed_template',
+          'auth_mode': 'none',
+          'api_base_url': 'https://player.example.org',
+          'embed_template': <String, dynamic>{
+            'require_authorized_endpoint': true,
+            'default_source_type': 'embedded_deferred',
+            'allow_javascript': true,
+            'block_popups': true,
+          },
+        },
+        priority: 40,
+      ),
+    );
+    repo.endpoints.add(
+      const AdminPlaybackEndpoint(
+        id: 'embed_popup_edit_movie',
+        providerId: 'embed_popup_edit',
+        contentType: 'movie',
+        apiBaseUrl: 'https://player.example.org',
+        embedUrlTemplate: 'https://player.example.org/embed/movie/{tmdb_id}',
+        licensePolicy: 'explicit',
+      ),
+    );
+    addTearDown(db.close);
+
+    await tester.pumpWidget(_buildAdminTestApp(db: db, repo: repo));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+
+    final blockPopupsFinder = find.widgetWithText(SwitchListTile, 'Block Popups');
+    await tester.ensureVisible(blockPopupsFinder);
+    expect(
+      tester.widget<SwitchListTile>(blockPopupsFinder).value,
+      isTrue,
+    );
+
+    // Disable Block Popups and save
+    await tester.tap(blockPopupsFinder);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SwitchListTile>(blockPopupsFinder).value,
+      isFalse,
+    );
+
+    await tester.tap(find.text('Save Changes'));
+    await tester.pumpAndSettle();
+
+    expect(repo.providers.length, 1);
+    final embedTemplate =
+        repo.providers.first.publicSettings['embed_template']
+            as Map<String, dynamic>;
+    expect(embedTemplate.containsKey('block_popups'), isFalse);
+    expect(embedTemplate['allow_javascript'], isTrue);
+    expect(embedTemplate['require_authorized_endpoint'], isTrue);
+    expect(embedTemplate['default_source_type'], 'embedded_deferred');
+  });
+
+  test('SupabaseAdminRepository.upsertProviderBundle preserves embed_template block_popups in RPC payload', () async {
+    final gateway = _RecordingRpcGateway();
+    final repo = SupabaseAdminRepository(
+      gateway: gateway,
+      logger: StructuredAppLogger(verbose: false),
+    );
+
+    const cfg = AdminProviderConfig(
+      id: 'embed_popup_rpc',
+      name: 'Popup RPC Embed',
+      supportedTypes: <String>['movie'],
+      supportedFormats: <String>['embedded_deferred'],
+      publicSettings: <String, dynamic>{
+        'spec_version': '1.0',
+        'integration_type': 'dynamic_embed_template',
+        'auth_mode': 'none',
+        'api_base_url': 'https://player.example.org',
+        'embed_template': <String, dynamic>{
+          'require_authorized_endpoint': true,
+          'default_source_type': 'embedded_deferred',
+          'allow_javascript': true,
+          'block_popups': true,
+        },
+      },
+    );
+    const ep = AdminPlaybackEndpoint(
+      id: 'embed_popup_rpc_movie',
+      providerId: 'embed_popup_rpc',
+      contentType: 'movie',
+      apiBaseUrl: 'https://player.example.org',
+      embedUrlTemplate: 'https://player.example.org/embed/movie/{tmdb_id}',
+      licensePolicy: 'explicit',
+    );
+
+    final res = await repo.upsertProviderBundle(
+      config: cfg,
+      endpoints: const <AdminPlaybackEndpoint>[ep],
+    );
+    expect(gateway.lastRpcFn, 'admin_upsert_provider_bundle');
+    final rpcProvider = gateway.lastParams!['p_provider'] as Map<String, dynamic>;
+    final rpcPublicSettings =
+        rpcProvider['public_settings'] as Map<String, dynamic>;
+    final rpcEmbedTemplate =
+        rpcPublicSettings['embed_template'] as Map<String, dynamic>;
+    expect(rpcEmbedTemplate['block_popups'], isTrue);
+    expect(
+      (res.provider.publicSettings['embed_template']
+          as Map<String, dynamic>)['block_popups'],
+      isTrue,
+    );
+  });
+
+  testWidgets(
+      'shows Block Advertisement Overlays only for dynamic_embed_template, validates selectors, and saves multiple selectors',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final repo = _FakeDynamicAdminRepository();
+    addTearDown(db.close);
+
+    await tester.pumpWidget(_buildAdminTestApp(db: db, repo: repo));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add Provider'));
+    await tester.pumpAndSettle();
+
+    // Hidden for native mode
+    expect(find.text('Block Advertisement Overlays'), findsNothing);
+    expect(find.text('Additional Advertisement Selectors'), findsNothing);
+
+    // Hidden for dynamic_http_json mode
+    await tester.ensureVisible(find.byKey(const Key('integration_type_dropdown')));
+    await tester.tap(find.byKey(const Key('integration_type_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('dynamic_http_json (REST/JSON)').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Block Advertisement Overlays'), findsNothing);
+
+    // Visible for dynamic_embed_template mode and defaults to false
+    await tester.ensureVisible(find.byKey(const Key('integration_type_dropdown')));
+    await tester.tap(find.byKey(const Key('integration_type_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('dynamic_embed_template (Embed/Feeds)').last);
+    await tester.pumpAndSettle();
+
+    final adOverlaySwitch = find.widgetWithText(
+      SwitchListTile,
+      'Block Advertisement Overlays',
+    );
+    await tester.ensureVisible(adOverlaySwitch);
+    expect(adOverlaySwitch, findsOneWidget);
+    expect(
+      find.text(
+        'Attempt to hide unwanted promotional overlays inside the embedded player while protecting video controls.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.widget<SwitchListTile>(adOverlaySwitch).value, isFalse);
+    expect(find.text('Additional Advertisement Selectors'), findsNothing);
+
+    // Fill required provider fields
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Provider ID'),
+      'embed_ad_ui',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Provider Name'),
+      'Ad Filtered Embed',
+    );
+    await tester.ensureVisible(find.widgetWithText(FilterChip, 'tv'));
+    await tester.tap(find.widgetWithText(FilterChip, 'tv'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'API Base URL (HTTPS)'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'API Base URL (HTTPS)'),
+      'https://player.example.org',
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'Movie Embed URL Template'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Movie Embed URL Template'),
+      'https://player.example.org/embed/movie/{tmdb_id}',
+    );
+
+    // Enable Block Advertisement Overlays
+    await tester.ensureVisible(adOverlaySwitch);
+    await tester.tap(adOverlaySwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(adOverlaySwitch).value, isTrue);
+
+    final selectorsField = find.widgetWithText(
+      TextFormField,
+      'Additional Advertisement Selectors',
+    );
+    await tester.ensureVisible(selectorsField);
+    expect(selectorsField, findsOneWidget);
+
+    // Invalid selector is rejected by DynamicProviderSpecValidator with UI error
+    await tester.enterText(selectorsField, 'video\n*');
+    await tester.tap(find.text('Create Provider'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'ad_overlay_selectors contains an invalid, unsafe, or overly broad selector.',
+      ),
+      findsOneWidget,
+    );
+    expect(repo.providers, isEmpty);
+
+    // Valid multiple selectors save cleanly
+    await tester.ensureVisible(selectorsField);
+    await tester.enterText(
+      selectorsField,
+      '.ad-overlay\n#vpn-banner\ndiv.download-card > a[href*="vpn"]',
+    );
+    await tester.tap(find.text('Create Provider'));
+    await tester.pumpAndSettle();
+
+    expect(repo.providers.length, 1);
+    final embedTemplate =
+        repo.providers.first.publicSettings['embed_template']
+            as Map<String, dynamic>;
+    expect(embedTemplate['block_ad_overlays'], isTrue);
+    expect(
+      embedTemplate['ad_overlay_selectors'],
+      const <String>[
+        '.ad-overlay',
+        '#vpn-banner',
+        'div.download-card > a[href*="vpn"]',
+      ],
+    );
+  });
+
+  testWidgets(
+      'editing dynamic_embed_template restores ad-overlay settings and disabling omits them while preserving popup blocking',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final repo = _FakeDynamicAdminRepository();
+    repo.providers.add(
+      const AdminProviderConfig(
+        id: 'embed_ad_edit',
+        name: 'Ad Edit Embed',
+        enabled: true,
+        supportedTypes: <String>['movie'],
+        supportedFormats: <String>['embedded_deferred'],
+        publicSettings: <String, dynamic>{
+          'spec_version': '1.0',
+          'integration_type': 'dynamic_embed_template',
+          'auth_mode': 'none',
+          'api_base_url': 'https://player.example.org',
+          'embed_template': <String, dynamic>{
+            'require_authorized_endpoint': true,
+            'default_source_type': 'embedded_deferred',
+            'allow_javascript': true,
+            'block_popups': true,
+            'block_ad_overlays': true,
+            'ad_overlay_selectors': <String>['.ad-overlay', '#vpn-banner'],
+          },
+        },
+        priority: 40,
+      ),
+    );
+    repo.endpoints.add(
+      const AdminPlaybackEndpoint(
+        id: 'embed_ad_edit_movie',
+        providerId: 'embed_ad_edit',
+        contentType: 'movie',
+        apiBaseUrl: 'https://player.example.org',
+        embedUrlTemplate: 'https://player.example.org/embed/movie/{tmdb_id}',
+        licensePolicy: 'explicit',
+      ),
+    );
+    addTearDown(db.close);
+
+    await tester.pumpWidget(_buildAdminTestApp(db: db, repo: repo));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+
+    final adOverlaySwitch = find.widgetWithText(
+      SwitchListTile,
+      'Block Advertisement Overlays',
+    );
+    await tester.ensureVisible(adOverlaySwitch);
+    expect(tester.widget<SwitchListTile>(adOverlaySwitch).value, isTrue);
+
+    final selectorsField = find.widgetWithText(
+      TextFormField,
+      'Additional Advertisement Selectors',
+    );
+    await tester.ensureVisible(selectorsField);
+    expect(
+      tester.widget<TextFormField>(selectorsField).controller!.text,
+      '.ad-overlay\n#vpn-banner',
+    );
+
+    // Disable Block Advertisement Overlays and save
+    await tester.ensureVisible(adOverlaySwitch);
+    await tester.tap(adOverlaySwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(adOverlaySwitch).value, isFalse);
+
+    await tester.tap(find.text('Save Changes'));
+    await tester.pumpAndSettle();
+
+    expect(repo.providers.length, 1);
+    final embedTemplate =
+        repo.providers.first.publicSettings['embed_template']
+            as Map<String, dynamic>;
+    expect(embedTemplate.containsKey('block_ad_overlays'), isFalse);
+    expect(embedTemplate.containsKey('ad_overlay_selectors'), isFalse);
+    expect(embedTemplate['block_popups'], isTrue);
+    expect(embedTemplate['allow_javascript'], isTrue);
+    expect(embedTemplate['require_authorized_endpoint'], isTrue);
+    expect(embedTemplate['default_source_type'], 'embedded_deferred');
+  });
+
+  test('SupabaseAdminRepository.upsertProviderBundle preserves block_ad_overlays and ad_overlay_selectors in RPC payload', () async {
+    final gateway = _RecordingRpcGateway();
+    final repo = SupabaseAdminRepository(
+      gateway: gateway,
+      logger: StructuredAppLogger(verbose: false),
+    );
+
+    const cfg = AdminProviderConfig(
+      id: 'embed_ad_rpc',
+      name: 'Ad RPC Embed',
+      supportedTypes: <String>['movie'],
+      supportedFormats: <String>['embedded_deferred'],
+      publicSettings: <String, dynamic>{
+        'spec_version': '1.0',
+        'integration_type': 'dynamic_embed_template',
+        'auth_mode': 'none',
+        'api_base_url': 'https://player.example.org',
+        'embed_template': <String, dynamic>{
+          'require_authorized_endpoint': true,
+          'default_source_type': 'embedded_deferred',
+          'allow_javascript': true,
+          'block_popups': true,
+          'block_ad_overlays': true,
+          'ad_overlay_selectors': <String>['.ad-overlay', '#vpn-banner'],
+        },
+      },
+    );
+    const ep = AdminPlaybackEndpoint(
+      id: 'embed_ad_rpc_movie',
+      providerId: 'embed_ad_rpc',
+      contentType: 'movie',
+      apiBaseUrl: 'https://player.example.org',
+      embedUrlTemplate: 'https://player.example.org/embed/movie/{tmdb_id}',
+      licensePolicy: 'explicit',
+    );
+
+    final res = await repo.upsertProviderBundle(
+      config: cfg,
+      endpoints: const <AdminPlaybackEndpoint>[ep],
+    );
+    expect(gateway.lastRpcFn, 'admin_upsert_provider_bundle');
+    final rpcProvider =
+        gateway.lastParams!['p_provider'] as Map<String, dynamic>;
+    final rpcPublicSettings =
+        rpcProvider['public_settings'] as Map<String, dynamic>;
+    final rpcEmbedTemplate =
+        rpcPublicSettings['embed_template'] as Map<String, dynamic>;
+    expect(rpcEmbedTemplate['block_ad_overlays'], isTrue);
+    expect(
+      rpcEmbedTemplate['ad_overlay_selectors'],
+      const <String>['.ad-overlay', '#vpn-banner'],
+    );
+    final resEmbed = (res.provider.publicSettings['embed_template']
+        as Map<String, dynamic>);
+    expect(resEmbed['block_ad_overlays'], isTrue);
+    expect(
+      resEmbed['ad_overlay_selectors'],
+      const <String>['.ad-overlay', '#vpn-banner'],
+    );
+  });
 }
 
 class _NoOpSourceProvider implements SourceProvider {

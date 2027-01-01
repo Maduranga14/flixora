@@ -202,6 +202,11 @@ class DynamicEmbedSourceProvider implements StreamingProviderAdapter {
       allowJavaScript: embedSpec?.allowJavaScript ?? false,
       allowSubframeHttps: embedSpec?.allowSubframeHttps ?? false,
       allowedSubframeOrigins: allowedSubframeOrigins,
+      blockPopups: embedSpec?.blockPopups ?? false,
+      blockAdOverlays: embedSpec?.blockAdOverlays ?? false,
+      adOverlaySelectors: List<String>.unmodifiable(
+        embedSpec?.adOverlaySelectors ?? const <String>[],
+      ),
       mediaTitle: item.title,
       seasonNumber: seasonNumber,
       episodeNumber: episodeNumber,

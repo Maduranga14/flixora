@@ -457,6 +457,9 @@ class DynamicEmbedTemplateSpec {
     this.allowJavaScript = false,
     this.allowSubframeHttps = false,
     this.allowedSubframeOrigins = const <String>[],
+    this.blockPopups = false,
+    this.blockAdOverlays = false,
+    this.adOverlaySelectors = const <String>[],
   });
 
   final bool requireAuthorizedEndpoint;
@@ -465,6 +468,9 @@ class DynamicEmbedTemplateSpec {
   final bool allowJavaScript;
   final bool allowSubframeHttps;
   final List<String> allowedSubframeOrigins;
+  final bool blockPopups;
+  final bool blockAdOverlays;
+  final List<String> adOverlaySelectors;
 
   static DynamicEmbedTemplateSpec? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -482,6 +488,12 @@ class DynamicEmbedTemplateSpec {
         if (s.isNotEmpty) subframeOrigins.add(s);
       }
     }
+    final adSelectors = <String>[];
+    if (raw['ad_overlay_selectors'] is List) {
+      for (final item in raw['ad_overlay_selectors'] as List) {
+        adSelectors.add(item?.toString().trim() ?? '');
+      }
+    }
     return DynamicEmbedTemplateSpec(
       requireAuthorizedEndpoint: raw['require_authorized_endpoint'] == true,
       defaultSourceType:
@@ -491,6 +503,9 @@ class DynamicEmbedTemplateSpec {
       allowJavaScript: raw['allow_javascript'] == true,
       allowSubframeHttps: raw['allow_subframe_https'] == true,
       allowedSubframeOrigins: subframeOrigins,
+      blockPopups: raw['block_popups'] == true,
+      blockAdOverlays: raw['block_ad_overlays'] == true,
+      adOverlaySelectors: adSelectors,
     );
   }
 
@@ -502,6 +517,10 @@ class DynamicEmbedTemplateSpec {
         if (allowSubframeHttps) 'allow_subframe_https': true,
         if (allowedSubframeOrigins.isNotEmpty)
           'allowed_subframe_origins': allowedSubframeOrigins,
+        if (blockPopups) 'block_popups': true,
+        if (blockAdOverlays) 'block_ad_overlays': true,
+        if (adOverlaySelectors.isNotEmpty)
+          'ad_overlay_selectors': adOverlaySelectors,
       };
 }
 

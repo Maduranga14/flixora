@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -49,6 +50,7 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
     required this.config,
     this.logger,
     this.loadTimeout = const Duration(seconds: 20),
+    this.isWindowsOverride,
   }) {
     _validateInitial();
   }
@@ -56,6 +58,7 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
   final AuthorizedEmbedPlaybackConfig config;
   final AppLogger? logger;
   final Duration loadTimeout;
+  final bool? isWindowsOverride;
 
   EmbedPlaybackStatus _status = EmbedPlaybackStatus.loading;
   String? _errorMessage;
@@ -63,6 +66,7 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
   bool _disposed = false;
   Timer? _loadTimer;
   Uri? _lastMainUrl;
+  Uri? _pendingBlockedPopupUri;
   final List<EmbedSecurityEvent> _events = <EmbedSecurityEvent>[];
 
   EmbedPlaybackStatus get status => _status;
@@ -432,6 +436,25 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
     bool isRedirect = false,
   }) {
     if (_disposed) return false;
+    if (isMainFrame && _pendingBlockedPopupUri != null) {
+      final pendingPopup = _pendingBlockedPopupUri;
+      _pendingBlockedPopupUri = null;
+      if (config.blockPopups && target == pendingPopup) {
+        final sanitized = _sanitizeUri(target);
+        _events.add(
+          EmbedSecurityEvent(
+            type: EmbedSecurityEventType.popupBlocked,
+            detail: 'main_frame_popup_suppressed target=$sanitized',
+          ),
+        );
+        _logWarning(
+          'popup_main_frame_suppressed provider=${config.source.id} url=$sanitized',
+        );
+        notifyListeners();
+        return false;
+      }
+    }
+
     final allowed = EmbedOriginPolicy.isAllowedNavigation(
       target,
       isMainFrame: isMainFrame,
@@ -479,11 +502,21 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
   /// Always blocks popups and new windows.
   bool handlePopupRequest(Uri? target) {
     if (_disposed) return false;
+    final isWindows = isWindowsOverride ?? Platform.isWindows;
+    if (config.blockPopups && isWindows && target != null) {
+      // `flutter_inappwebview_windows` falls back to `loadUrl(urlRequest)`
+      // when `onCreateWindow` returns false; suppress that follow-up load.
+      _pendingBlockedPopupUri = target;
+    }
+    final sanitized = _sanitizeUri(target);
     _events.add(
       EmbedSecurityEvent(
         type: EmbedSecurityEventType.popupBlocked,
-        detail: target?.scheme ?? 'unknown',
+        detail: sanitized,
       ),
+    );
+    _logWarning(
+      'popup_blocked provider=${config.source.id} blockPopups=${config.blockPopups} url=$sanitized',
     );
     notifyListeners();
     return false;

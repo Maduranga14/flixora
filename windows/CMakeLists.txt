@@ -61,6 +61,7 @@ if(TARGET flutter_inappwebview_windows_plugin)
   target_compile_definitions(flutter_inappwebview_windows_plugin PRIVATE
     _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
   )
+  include(inappwebview_subframe_patch.cmake)
 endif()
 
 
