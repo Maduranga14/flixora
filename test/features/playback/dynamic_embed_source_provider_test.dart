@@ -627,6 +627,62 @@ void main() {
         cfg.adOverlaySelectors,
         const <String>['.ad-overlay', '#vpn-banner'],
       );
+      expect(cfg.embedMode, EmbedMode.directNavigation);
+    });
+
+    test('iframeWrapper scopes subframe authorization strictly to primaryOrigin plus explicit origins', () async {
+      final reg = DynamicProviderRegistration(
+        config: const AdminProviderConfig(
+          id: 'embed_iframe_mode',
+          name: 'Iframe Embed',
+          enabled: true,
+          supportedTypes: <String>['movie'],
+          supportedFormats: <String>['embedded_deferred'],
+          publicSettings: <String, dynamic>{},
+          priority: 10,
+        ),
+        spec: const DynamicProviderSpec(
+          specVersion: '1.0',
+          integrationType: ProviderIntegrationType.dynamicEmbedTemplate,
+          authMode: ProviderAuthMode.none,
+          apiBaseUrl: 'https://player.example.org',
+          embedTemplate: DynamicEmbedTemplateSpec(
+            requireAuthorizedEndpoint: true,
+            defaultSourceType: SourceType.embeddedDeferred,
+            allowJavaScript: true,
+            embedMode: EmbedMode.iframeWrapper,
+          ),
+        ),
+        endpoints: const <AdminPlaybackEndpoint>[
+          AdminPlaybackEndpoint(
+            id: 'embed_iframe_mode_movie',
+            providerId: 'embed_iframe_mode',
+            contentType: 'movie',
+            apiBaseUrl: 'https://player.example.org',
+            embedUrlTemplate: 'https://player.example.org/embed/movie/{tmdb_id}',
+            licensePolicy: 'explicit',
+            enabled: true,
+          ),
+        ],
+      );
+
+      final provider = DynamicEmbedSourceProvider(
+        registration: reg,
+        logger: StructuredAppLogger(verbose: false),
+      );
+      final res = await provider.resolveSources(item: tmdbMovie);
+      expect(res.isSuccess, isTrue);
+
+      final cfg = provider.buildPlaybackConfig(
+        source: res.valueOrNull!.single,
+        item: tmdbMovie,
+      )!;
+      expect(cfg.embedMode, EmbedMode.iframeWrapper);
+      expect(cfg.allowSubframeHttps, isTrue);
+      expect(
+        cfg.allowedSubframeOrigins,
+        const <String>{'https://player.example.org'},
+      );
     });
   });
 }

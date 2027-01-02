@@ -1228,6 +1228,92 @@ void main() {
       const <String>['.ad-overlay', '#vpn-banner'],
     );
   });
+
+  testWidgets('Embed Mode dropdown appears for dynamic_embed_template, defaults to Direct Navigation, and persists Iframe Wrapper', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final repo = _FakeDynamicAdminRepository();
+    addTearDown(db.close);
+
+    await tester.pumpWidget(_buildAdminTestApp(db: db, repo: repo));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add Provider'));
+    await tester.pumpAndSettle();
+
+    // Hidden for native mode
+    expect(find.byKey(const Key('embed_mode_dropdown')), findsNothing);
+
+    // Switch to dynamic_embed_template
+    await tester.ensureVisible(find.byKey(const Key('integration_type_dropdown')));
+    await tester.tap(find.byKey(const Key('integration_type_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('dynamic_embed_template (Embed/Feeds)').last);
+    await tester.pumpAndSettle();
+
+    final embedModeDropdown = find.byKey(const Key('embed_mode_dropdown'));
+    await tester.ensureVisible(embedModeDropdown);
+    expect(embedModeDropdown, findsOneWidget);
+    expect(find.text('Direct Navigation'), findsOneWidget);
+
+    // Select Iframe Wrapper
+    await tester.tap(embedModeDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Iframe Wrapper').last);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Provider ID'),
+      'keepfast_test',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Provider Name'),
+      'KeepFast Test',
+    );
+    await tester.ensureVisible(find.widgetWithText(FilterChip, 'tv'));
+    await tester.tap(find.widgetWithText(FilterChip, 'tv'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'API Base URL (HTTPS)'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'API Base URL (HTTPS)'),
+      'https://keepfast.st',
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'Movie Embed URL Template'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Movie Embed URL Template'),
+      'https://keepfast.st/embed/movie/{tmdb_id}',
+    );
+
+    await tester.tap(find.text('Create Provider'));
+    await tester.pumpAndSettle();
+
+    expect(repo.providers.length, 1);
+    final savedEmbed =
+        repo.providers.first.publicSettings['embed_template']
+            as Map<String, dynamic>;
+    expect(savedEmbed['embed_mode'], 'iframe_wrapper');
+
+    // Edit restores Iframe Wrapper and switching back to Direct Navigation omits embed_mode
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(embedModeDropdown);
+    expect(find.text('Iframe Wrapper'), findsOneWidget);
+
+    await tester.tap(embedModeDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Direct Navigation').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save Changes'));
+    await tester.pumpAndSettle();
+
+    final updatedEmbed =
+        repo.providers.first.publicSettings['embed_template']
+            as Map<String, dynamic>;
+    expect(updatedEmbed.containsKey('embed_mode'), isFalse);
+  });
 }
 
 class _NoOpSourceProvider implements SourceProvider {

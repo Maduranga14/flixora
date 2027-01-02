@@ -27,6 +27,54 @@ import '../../domain/dynamic_provider_spec_validator.dart';
 class EmbedAdOverlayFilterScriptBuilder {
   const EmbedAdOverlayFilterScriptBuilder._();
 
+  @visibleForTesting
+  static const String adCamelIdentifierPattern =
+      r'(?:^|[a-z0-9])Ad(?:s|vert(?:isement)?|Banner|Box|Container|Slot|Unit|Wrapper)?(?=$|[^a-z])';
+
+  @visibleForTesting
+  static const String adDelimitedIdentifierPattern =
+      r'(?:^|[-_\s])(?:ads?|advert(?:isement)?|insertad)(?=$|[-_\s])';
+
+  @visibleForTesting
+  static const String adFreeExclusionPattern =
+      r'(?:^|[-_\s])(?:ad[-_]?free|no[-_]?ads?)(?=$|[-_\s])';
+
+  /// Evaluates the same conservative ad-container identifier rules used in the
+  /// injected JS against a space-separated class/id [identifier].
+  @visibleForTesting
+  static bool matchesAdContainerIdentifier(String identifier) {
+    final trimmed = identifier.trim();
+    if (trimmed.isEmpty) return false;
+    if (RegExp(adFreeExclusionPattern, caseSensitive: false)
+        .hasMatch(trimmed)) {
+      return false;
+    }
+    return RegExp(adCamelIdentifierPattern).hasMatch(trimmed) ||
+        RegExp(adDelimitedIdentifierPattern, caseSensitive: false)
+            .hasMatch(trimmed);
+  }
+
+  /// Mirrors the exact origin/parent-origin trust decision used in the
+  /// injected JS for unit testing.
+  @visibleForTesting
+  static bool isTrustedFrameContext({
+    required List<String> allowedOrigins,
+    required String currentOrigin,
+    required String currentHref,
+    required bool isTop,
+    required bool parentAccessible,
+    String? parentOrigin,
+  }) {
+    if (allowedOrigins.isEmpty) return true;
+    if (allowedOrigins.contains(currentOrigin)) return true;
+    if (isTop) return false;
+    final noQuery = currentHref.split(RegExp(r'[?#]')).first.toLowerCase();
+    if (noQuery != 'about:blank') return false;
+    if (!parentAccessible) return false;
+    final pOrigin = parentOrigin ?? '';
+    return pOrigin.isNotEmpty && allowedOrigins.contains(pOrigin);
+  }
+
   /// Returns `null` when [AuthorizedEmbedPlaybackConfig.allowJavaScript] is
   /// `false`, or when both [AuthorizedEmbedPlaybackConfig.blockAdOverlays] is
   /// `false` and no valid custom selectors are configured.
@@ -74,19 +122,88 @@ class EmbedAdOverlayFilterScriptBuilder {
 (function() {
   var allowedOrigins = $encodedOrigins;
   var enableDiag = $diagEnabled;
+  if (enableDiag && window.self === window.top && !window.__flixoraDiagListener) {
+    window.__flixoraDiagListener = true;
+    window.addEventListener('message', function(e) {
+      if (!e || !e.data || typeof e.data.json !== 'string') return;
+      if (e.data.__flixoraDiagSkip === 1) {
+        console.info('[FLIXORA_AD_DIAG_SKIP] ' + e.data.json);
+        return;
+      }
+      if (e.data.__flixoraDiag !== 1) return;
+      if (allowedOrigins.length === 0 || allowedOrigins.indexOf(e.origin) === -1) return;
+      console.info('[FLIXORA_AD_DIAG] ' + e.data.json);
+    });
+  }
+  function isTrustedAboutBlankChild() {
+    if (window.self === window.top) return false;
+    var rawHref = window.location ? (window.location.href || '') : '';
+    var noQuery = rawHref.split(/[?#]/)[0].toLowerCase();
+    if (noQuery !== 'about:blank') return false;
+    try {
+      if (!window.parent || window.parent === window.self) return false;
+      var parentDoc = window.parent.document;
+      if (!parentDoc) return false;
+      var parentOrigin = window.parent.location ? window.parent.location.origin : '';
+      return Boolean(parentOrigin) && allowedOrigins.indexOf(parentOrigin) !== -1;
+    } catch (_) {
+      return false;
+    }
+  }
   if (allowedOrigins.length > 0) {
     var currentOrigin = window.location ? window.location.origin : '';
-    if (allowedOrigins.indexOf(currentOrigin) === -1) {
+    if (allowedOrigins.indexOf(currentOrigin) === -1 && !isTrustedAboutBlankChild()) {
       if (enableDiag) {
         try {
-          var skipPayload = JSON.stringify({
-            origin: currentOrigin,
-            isTop: window.self === window.top
-          });
-          if (window.self === window.top) {
-            console.info('[FLIXORA_AD_DIAG_SKIP] ' + skipPayload);
-          } else if (window.top && window.top.postMessage) {
-            window.top.postMessage({ __flixoraDiagSkip: 1, json: skipPayload }, '*');
+          var emitSkipDiag = function(phase) {
+            try {
+              var rawHref = window.location ? (window.location.href || '') : '';
+              var noQuery = rawHref.split(/[?#]/)[0];
+              var scheme = window.location ? (window.location.protocol || '') : '';
+              var isOpaque = currentOrigin === 'null' || !currentOrigin;
+              var isAboutBlank = noQuery.toLowerCase() === 'about:blank';
+              var isSrcdoc = noQuery.toLowerCase() === 'about:srcdoc';
+              var hasParent = Boolean(window.parent && window.parent !== window.self);
+              var parentAccessible = false;
+              try {
+                parentAccessible = Boolean(
+                  hasParent && window.parent.document && window.parent.document.title !== undefined
+                );
+              } catch (_) {
+                parentAccessible = false;
+              }
+              var bodyText = '';
+              try {
+                bodyText = document && document.body
+                  ? (document.body.innerText || document.body.textContent || '')
+                  : '';
+              } catch (_) {
+                bodyText = '';
+              }
+              var skipPayload = JSON.stringify({
+                origin: currentOrigin,
+                isTop: window.self === window.top,
+                phase: phase,
+                scheme: scheme,
+                url: (isAboutBlank || isSrcdoc) ? noQuery : scheme + '//<redacted>',
+                isAboutBlank: isAboutBlank,
+                isSrcdoc: isSrcdoc,
+                isOpaque: isOpaque,
+                hasParent: hasParent,
+                parentAccessible: parentAccessible,
+                hasVpnText: /\\bfree\\s+vpn\\b/i.test(bodyText),
+                hasDownloadText: /\\bfree\\s+download\\b|\\bdownload\\b/i.test(bodyText)
+              });
+              if (window.self === window.top) {
+                console.info('[FLIXORA_AD_DIAG_SKIP] ' + skipPayload);
+              } else if (window.top && window.top.postMessage) {
+                window.top.postMessage({ __flixoraDiagSkip: 1, json: skipPayload }, '*');
+              }
+            } catch (_) {}
+          };
+          emitSkipDiag('init');
+          if (currentOrigin === 'null') {
+            setTimeout(function() { emitSkipDiag('delayed'); }, 1500);
           }
         } catch (_) {}
       }
@@ -104,6 +221,9 @@ class EmbedAdOverlayFilterScriptBuilder {
   var MAX_NODES_PER_PASS = 250;
   var MAX_SHADOW_ROOTS = 20;
   var CTA_PATTERN = /\\b(download|vpn|install|sponsored|advertisement|free\\s+vpn|get\\s+app)\\b/i;
+  var AD_CAMEL_ID_PATTERN = /$adCamelIdentifierPattern/;
+  var AD_DELIMITED_ID_PATTERN = /$adDelimitedIdentifierPattern/i;
+  var AD_FREE_EXCLUSION_PATTERN = /$adFreeExclusionPattern/i;
   var PLAYER_CLASS_PATTERN = /(vjs-|jw-|plyr|shaka-|video-js|art-|dplayer|player-control|player__control)/i;
   var CONTROL_LABEL_PATTERN = /(play|pause|seek|volume|mute|fullscreen|caption|subtitle|quality|settings|speed|audio|pip)/i;
   var PROTECTED_DESCENDANT_SELECTOR =
@@ -187,6 +307,16 @@ class EmbedAdOverlayFilterScriptBuilder {
     return false;
   }
 
+  function hasAdContainerIdentifier(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var cls = typeof el.className === 'string' ? el.className : '';
+    var id = el.id || '';
+    var ident = (cls + ' ' + id).trim();
+    if (!ident) return false;
+    if (AD_FREE_EXCLUSION_PATTERN.test(ident)) return false;
+    return AD_CAMEL_ID_PATTERN.test(ident) || AD_DELIMITED_ID_PATTERN.test(ident);
+  }
+
   function isLikelyAdOverlay(el) {
     if (!enableHeuristic || !el || el.nodeType !== 1) return false;
     if (el.getAttribute(HIDDEN_ATTR) === '1') return false;
@@ -199,6 +329,9 @@ class EmbedAdOverlayFilterScriptBuilder {
     if (rawZ !== 'auto' && rawZ !== '') {
       var zIndex = parseInt(rawZ, 10);
       if (isNaN(zIndex) || zIndex <= 0) return false;
+    }
+    if (hasAdContainerIdentifier(el)) {
+      return true;
     }
     if (!hasPromotionalAction(el, style)) return false;
     var text = (el.innerText || el.textContent || '') + ' ' +
@@ -250,33 +383,36 @@ class EmbedAdOverlayFilterScriptBuilder {
     return out;
   }
 
-  if (enableDiag && window.self === window.top && !window.__flixoraDiagListener) {
-    window.__flixoraDiagListener = true;
-    window.addEventListener('message', function(e) {
-      if (!e || !e.data || typeof e.data.json !== 'string') return;
-      if (e.data.__flixoraDiagSkip === 1) {
-        console.info('[FLIXORA_AD_DIAG_SKIP] ' + e.data.json);
-        return;
-      }
-      if (e.data.__flixoraDiag !== 1) return;
-      if (allowedOrigins.length > 0 && allowedOrigins.indexOf(e.origin) === -1) return;
-      console.info('[FLIXORA_AD_DIAG] ' + e.data.json);
-    });
-  }
-
-  function emitDiag(observerStarted, inspectedCount, hiddenCount) {
+  function emitDiag(observerStarted, stats) {
     if (!enableDiag || diagLogCount >= 5) return;
     diagLogCount++;
     try {
       var origin = window.location ? window.location.origin : '';
       var isTop = window.self === window.top;
+      var bodyText = '';
+      try {
+        bodyText = document && document.body
+          ? (document.body.innerText || document.body.textContent || '')
+          : '';
+      } catch (_) {
+        bodyText = '';
+      }
+      var hasVpn = Boolean(stats.hasVpnText) || /\\bfree\\s+vpn\\b/i.test(bodyText);
+      var hasDl = Boolean(stats.hasDownloadText) || /\\bfree\\s+download\\b/i.test(bodyText);
       var payload = JSON.stringify({
         origin: origin,
         isTop: isTop,
         initialized: true,
         observerStarted: observerStarted,
-        inspected: inspectedCount,
-        hidden: hiddenCount,
+        inspected: stats.inspected,
+        hidden: stats.hidden,
+        shadowFound: stats.shadowFound || 0,
+        shadowTraversed: stats.shadowTraversed || 0,
+        hitCandidateLimit: Boolean(stats.hitCandidateLimit),
+        hitAllNodesLimit: Boolean(stats.hitAllNodesLimit),
+        hitShadowLimit: Boolean(stats.hitShadowLimit),
+        hasVpnText: hasVpn,
+        hasDownloadText: hasDl,
         overlays: collectOverlayDiag(document)
       });
       if (isTop) {
@@ -304,6 +440,9 @@ class EmbedAdOverlayFilterScriptBuilder {
     }
     if (enableHeuristic) {
       var candidates = root.querySelectorAll('div, section, aside, a, span, button, article');
+      if (enableDiag && candidates.length > MAX_NODES_PER_PASS) {
+        stats.hitCandidateLimit = true;
+      }
       var limit = Math.min(candidates.length, MAX_NODES_PER_PASS);
       for (var j = 0; j < limit; j++) {
         var el = candidates[j];
@@ -315,15 +454,30 @@ class EmbedAdOverlayFilterScriptBuilder {
     }
     if (depth === 0) {
       var allNodes = root.querySelectorAll('*');
+      if (enableDiag && allNodes.length > MAX_NODES_PER_PASS) {
+        stats.hitAllNodesLimit = true;
+      }
       var shadowCount = 0;
       var scanLimit = Math.min(allNodes.length, MAX_NODES_PER_PASS);
       for (var k = 0; k < scanLimit && shadowCount < MAX_SHADOW_ROOTS; k++) {
         var sr = allNodes[k].shadowRoot;
         if (sr) {
           shadowCount++;
+          if (enableDiag) {
+            stats.shadowFound = (stats.shadowFound || 0) + 1;
+            stats.shadowTraversed = (stats.shadowTraversed || 0) + 1;
+            try {
+              var srText = sr.textContent || '';
+              if (/\\bfree\\s+vpn\\b/i.test(srText)) stats.hasVpnText = true;
+              if (/\\bfree\\s+download\\b/i.test(srText)) stats.hasDownloadText = true;
+            } catch (_) {}
+          }
           observeNode(sr);
           scanElements(sr, depth + 1, stats);
         }
+      }
+      if (enableDiag && shadowCount >= MAX_SHADOW_ROOTS) {
+        stats.hitShadowLimit = true;
       }
     }
   }
@@ -339,7 +493,7 @@ class EmbedAdOverlayFilterScriptBuilder {
       var stats = { inspected: 0, hidden: 0 };
       scanElements(document, 0, stats);
       if (stats.hidden > 0) {
-        emitDiag(rootObserverStarted, stats.inspected, stats.hidden);
+        emitDiag(rootObserverStarted, stats);
       }
     });
   }
@@ -350,13 +504,13 @@ class EmbedAdOverlayFilterScriptBuilder {
       rootObserverStarted = observeNode(document.documentElement);
     }
     scanElements(document, 0, stats);
-    emitDiag(rootObserverStarted, stats.inspected, stats.hidden);
+    emitDiag(rootObserverStarted, stats);
     if (enableDiag && !postLoadDiagScheduled) {
       postLoadDiagScheduled = true;
       setTimeout(function() {
         var delayedStats = { inspected: 0, hidden: 0 };
         scanElements(document, 0, delayedStats);
-        emitDiag(rootObserverStarted, delayedStats.inspected, delayedStats.hidden);
+        emitDiag(rootObserverStarted, delayedStats);
       }, 2000);
     }
   }

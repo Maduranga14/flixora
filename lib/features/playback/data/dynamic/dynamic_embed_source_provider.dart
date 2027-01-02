@@ -192,21 +192,32 @@ class DynamicEmbedSourceProvider implements StreamingProviderAdapter {
       primaryOrigin,
       ...configuredOrigins,
     });
-    final allowedSubframeOrigins = EmbedOriginPolicy.validateAllowedOrigins(
+    final configuredSubframeOrigins = EmbedOriginPolicy.validateAllowedOrigins(
       embedSpec?.allowedSubframeOrigins ?? const <String>[],
     );
+    final embedMode = embedSpec?.embedMode ?? EmbedMode.directNavigation;
+    final allowSubframeHttps =
+        (embedSpec?.allowSubframeHttps ?? false) ||
+        embedMode == EmbedMode.iframeWrapper;
+    final allowedSubframeOrigins = embedMode == EmbedMode.iframeWrapper
+        ? Set<String>.unmodifiable(<String>{
+            primaryOrigin,
+            ...configuredSubframeOrigins,
+          })
+        : configuredSubframeOrigins;
 
     return AuthorizedEmbedPlaybackConfig(
       source: source,
       allowedOrigins: allowedOrigins,
       allowJavaScript: embedSpec?.allowJavaScript ?? false,
-      allowSubframeHttps: embedSpec?.allowSubframeHttps ?? false,
+      allowSubframeHttps: allowSubframeHttps,
       allowedSubframeOrigins: allowedSubframeOrigins,
       blockPopups: embedSpec?.blockPopups ?? false,
       blockAdOverlays: embedSpec?.blockAdOverlays ?? false,
       adOverlaySelectors: List<String>.unmodifiable(
         embedSpec?.adOverlaySelectors ?? const <String>[],
       ),
+      embedMode: embedMode,
       mediaTitle: item.title,
       seasonNumber: seasonNumber,
       episodeNumber: episodeNumber,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -14,8 +15,10 @@ import '../../../discovery/domain/media_item.dart';
 import '../../../embed_demo/presentation/widgets/cinematic_embed_chrome.dart';
 import '../../../embed_demo/presentation/widgets/embed_episode_drawer.dart';
 import '../../domain/authorized_embed_playback_config.dart';
+import '../../domain/dynamic_provider_spec.dart';
 import '../embed/authorized_embed_controller.dart';
 import '../embed/embed_ad_overlay_filter_script_builder.dart';
+import '../embed/embed_iframe_wrapper_builder.dart';
 import '../providers/playback_providers.dart';
 
 /// Builder hook allowing tests to inject a deterministic WebView host widget
@@ -25,6 +28,40 @@ typedef AuthorizedEmbedWebViewHostBuilder = Widget Function(
   AuthorizedEmbedGuard guard,
   VoidCallback onDisposeRegister,
 );
+
+/// Per-playback-instance one-shot gate for the synthetic `iframeWrapper`
+/// HTML response so it can be served at most once per initial load or retry.
+@visibleForTesting
+class WrapperInterceptSession {
+  WrapperInterceptSession({required EmbedMode embedMode})
+    : _pending = embedMode == EmbedMode.iframeWrapper;
+
+  bool _pending;
+
+  bool get isPending => _pending;
+
+  /// Resets the one-shot gate for a new load/retry or provider switch.
+  void reset({required EmbedMode embedMode}) {
+    _pending = embedMode == EmbedMode.iframeWrapper;
+  }
+
+  /// Serves the synthetic wrapper response at most once while pending and
+  /// consumes the pending state only after [config] and HTML generation succeed.
+  WebResourceResponse? handleRequest({
+    required AuthorizedEmbedPlaybackConfig config,
+    required WebResourceRequest request,
+  }) {
+    if (config.embedMode != EmbedMode.iframeWrapper) return null;
+    if (!_pending) return null;
+    final response = AuthorizedEmbedPlaybackPage.handleWrapperInterceptRequest(
+      config: config,
+      request: request,
+    );
+    if (response == null) return null;
+    _pending = false;
+    return response;
+  }
+}
 
 /// Sandboxed, cinematic WebView playback page for explicitly selected,
 /// authorized `embeddedDeferred` sources on Android and Windows using
@@ -75,6 +112,8 @@ class AuthorizedEmbedPlaybackPage extends StatefulWidget {
       allowUniversalAccessFromFileURLs: false,
       mediaPlaybackRequiresUserGesture: false,
       useShouldOverrideUrlLoading: true,
+      useShouldInterceptRequest:
+          config.embedMode == EmbedMode.iframeWrapper,
       useOnDownloadStart: true,
     );
   }
@@ -119,6 +158,47 @@ class AuthorizedEmbedPlaybackPage extends StatefulWidget {
     ];
   }
 
+  /// Builds the initial [URLRequest] for [AuthorizedEmbedPlaybackPage].
+  ///
+  /// Uses the synthetic wrapper HTTPS URL when [config.embedMode] is
+  /// [EmbedMode.iframeWrapper], or the validated provider URL for
+  /// [EmbedMode.directNavigation].
+  @visibleForTesting
+  static URLRequest buildInitialUrlRequest(
+    AuthorizedEmbedPlaybackConfig config,
+    Uri validatedProviderUri,
+  ) {
+    if (config.embedMode == EmbedMode.iframeWrapper) {
+      return URLRequest(url: WebUri.uri(EmbedIframeWrapperBuilder.wrapperUri));
+    }
+    return URLRequest(url: WebUri.uri(validatedProviderUri));
+  }
+
+  /// Intercepts ONLY the exact synthetic wrapper URL on the main frame when
+  /// [config.embedMode] is [EmbedMode.iframeWrapper], returning `null` for
+  /// every other request.
+  @visibleForTesting
+  static WebResourceResponse? handleWrapperInterceptRequest({
+    required AuthorizedEmbedPlaybackConfig config,
+    required WebResourceRequest request,
+  }) {
+    if (config.embedMode != EmbedMode.iframeWrapper) return null;
+    if (request.isForMainFrame == false) return null;
+    if (request.url.uriValue != EmbedIframeWrapperBuilder.wrapperUri) {
+      return null;
+    }
+    if (!config.source.isAuthorizedEmbed) return null;
+    final html = EmbedIframeWrapperBuilder.buildHtml(config.source.uri);
+    if (html == null) return null;
+    return WebResourceResponse(
+      contentType: 'text/html',
+      contentEncoding: 'utf-8',
+      statusCode: 200,
+      reasonPhrase: 'OK',
+      data: Uint8List.fromList(utf8.encode(html)),
+    );
+  }
+
   @override
   State<AuthorizedEmbedPlaybackPage> createState() =>
       _AuthorizedEmbedPlaybackPageState();
@@ -143,6 +223,7 @@ class _AuthorizedEmbedPlaybackPageState
   Timer? _overlayTimer;
 
   InAppWebViewController? _inAppController;
+  late final WrapperInterceptSession _wrapperInterceptSession;
   int _reloadToken = 0;
   int _webViewGeneration = 0;
   final FocusNode _keyboardFocusNode = FocusNode(
@@ -160,6 +241,9 @@ class _AuthorizedEmbedPlaybackPageState
     super.initState();
     _activeConfig = widget.config;
     _availableConfigs = widget.availableEmbedConfigs;
+    _wrapperInterceptSession = WrapperInterceptSession(
+      embedMode: _activeConfig.embedMode,
+    );
     _initGuard();
     _windowsPolicySynced = !_needsWindowsSubframePolicySync();
     if (!_windowsPolicySynced) {
@@ -249,6 +333,7 @@ class _AuthorizedEmbedPlaybackPageState
       await _syncWindowsSubframePolicy(next);
     }
     if (!mounted) return;
+    _wrapperInterceptSession.reset(embedMode: next.embedMode);
     setState(() {
       _activeConfig = next;
       _reloadToken++;
@@ -292,9 +377,13 @@ class _AuthorizedEmbedPlaybackPageState
     if (!_guard.retry()) return;
     final uri = _guard.initialUri;
     if (uri == null) return;
+    _wrapperInterceptSession.reset(embedMode: _activeConfig.embedMode);
     if (_inAppController != null) {
       await _inAppController!.loadUrl(
-        urlRequest: URLRequest(url: WebUri.uri(uri)),
+        urlRequest: AuthorizedEmbedPlaybackPage.buildInitialUrlRequest(
+          _activeConfig,
+          uri,
+        ),
       );
     } else {
       setState(() => _reloadToken++);
@@ -543,6 +632,7 @@ class _AuthorizedEmbedPlaybackPageState
       }
     }
     _webViewGeneration++;
+    _wrapperInterceptSession.reset(embedMode: EmbedMode.directNavigation);
     if (_needsWindowsSubframePolicySync()) {
       unawaited(
         _windowsSubframePolicyChannel.invokeMethod<void>(
@@ -884,7 +974,10 @@ class _AuthorizedEmbedPlaybackPageState
         key: ValueKey<String>(
           'inapp_${Platform.operatingSystem}_${_activeConfig.source.id}_$_reloadToken',
         ),
-        initialUrlRequest: URLRequest(url: WebUri.uri(uri)),
+        initialUrlRequest: AuthorizedEmbedPlaybackPage.buildInitialUrlRequest(
+          _activeConfig,
+          uri,
+        ),
         initialSettings: AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(
           _activeConfig,
         ),
@@ -992,6 +1085,13 @@ class _AuthorizedEmbedPlaybackPageState
           return allowed
               ? NavigationActionPolicy.ALLOW
               : NavigationActionPolicy.CANCEL;
+        },
+        shouldInterceptRequest: (_, request) async {
+          if (activeGeneration != _webViewGeneration) return null;
+          return _wrapperInterceptSession.handleRequest(
+            config: _activeConfig,
+            request: request,
+          );
         },
         onEnterFullscreen: (_) => unawaited(_setFullscreen(true)),
         onExitFullscreen: (_) => unawaited(_setFullscreen(false)),

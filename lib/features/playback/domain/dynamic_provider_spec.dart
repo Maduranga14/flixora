@@ -449,6 +449,23 @@ class DynamicResponseMapping {
       };
 }
 
+enum EmbedMode {
+  directNavigation('direct_navigation'),
+  iframeWrapper('iframe_wrapper');
+
+  const EmbedMode(this.wireValue);
+  final String wireValue;
+
+  static EmbedMode? tryParse(Object? raw) {
+    if (raw == null) return EmbedMode.directNavigation;
+    final value = raw.toString().trim();
+    for (final item in values) {
+      if (item.wireValue == value) return item;
+    }
+    return null;
+  }
+}
+
 class DynamicEmbedTemplateSpec {
   const DynamicEmbedTemplateSpec({
     this.requireAuthorizedEndpoint = true,
@@ -460,6 +477,7 @@ class DynamicEmbedTemplateSpec {
     this.blockPopups = false,
     this.blockAdOverlays = false,
     this.adOverlaySelectors = const <String>[],
+    this.embedMode = EmbedMode.directNavigation,
   });
 
   final bool requireAuthorizedEndpoint;
@@ -471,9 +489,12 @@ class DynamicEmbedTemplateSpec {
   final bool blockPopups;
   final bool blockAdOverlays;
   final List<String> adOverlaySelectors;
+  final EmbedMode embedMode;
 
   static DynamicEmbedTemplateSpec? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
+    final embedMode = EmbedMode.tryParse(raw['embed_mode']);
+    if (embedMode == null) return null;
     final origins = <String>[];
     if (raw['allowed_origins'] is List) {
       for (final item in raw['allowed_origins'] as List) {
@@ -506,6 +527,7 @@ class DynamicEmbedTemplateSpec {
       blockPopups: raw['block_popups'] == true,
       blockAdOverlays: raw['block_ad_overlays'] == true,
       adOverlaySelectors: adSelectors,
+      embedMode: embedMode,
     );
   }
 
@@ -521,6 +543,8 @@ class DynamicEmbedTemplateSpec {
         if (blockAdOverlays) 'block_ad_overlays': true,
         if (adOverlaySelectors.isNotEmpty)
           'ad_overlay_selectors': adOverlaySelectors,
+        if (embedMode != EmbedMode.directNavigation)
+          'embed_mode': embedMode.wireValue,
       };
 }
 

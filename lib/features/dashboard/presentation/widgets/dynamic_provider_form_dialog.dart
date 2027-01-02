@@ -122,6 +122,7 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
   late bool _embedBlockPopups;
   late bool _embedBlockAdOverlays;
   late bool _embedAllowSubframeHttps;
+  late EmbedMode _embedMode;
   late _FeedControllers _movieNewFeed;
   late _FeedControllers _movieAddFeed;
   late _FeedControllers _tvNewFeed;
@@ -297,6 +298,8 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
         parsedSpec?.embedTemplate?.blockAdOverlays ?? false;
     _embedAllowSubframeHttps =
         parsedSpec?.embedTemplate?.allowSubframeHttps ?? false;
+    _embedMode =
+        parsedSpec?.embedTemplate?.embedMode ?? EmbedMode.directNavigation;
 
     final feeds = firstEndpoint?.feedEndpoints ?? const <String, dynamic>{};
     _movieNewFeed = _FeedControllers.fromJson(
@@ -574,6 +577,8 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
         if (_embedAllowSubframeHttps) 'allow_subframe_https': true,
         if (subframeOrigins.isNotEmpty)
           'allowed_subframe_origins': subframeOrigins,
+        if (_embedMode != EmbedMode.directNavigation)
+          'embed_mode': _embedMode.wireValue,
       };
     }
 
@@ -1306,6 +1311,31 @@ class _DynamicProviderFormDialogState extends State<DynamicProviderFormDialog> {
                     ),
                   ),
                   if (_integrationMode == 'dynamic_embed_template') ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<EmbedMode>(
+                      key: const Key('embed_mode_dropdown'),
+                      initialValue: _embedMode,
+                      dropdownColor: DetailsColors.surface,
+                      style: const TextStyle(color: DetailsColors.primaryText),
+                      decoration: const InputDecoration(
+                        labelText: 'Embed Mode',
+                      ),
+                      items: const [
+                        DropdownMenuItem<EmbedMode>(
+                          value: EmbedMode.directNavigation,
+                          child: Text('Direct Navigation'),
+                        ),
+                        DropdownMenuItem<EmbedMode>(
+                          value: EmbedMode.iframeWrapper,
+                          child: Text('Iframe Wrapper'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setState(() => _embedMode = value);
+                        }
+                      },
+                    ),
                     const SizedBox(height: 8),
                     TextFormField(
                       controller: _allowedOriginsController,

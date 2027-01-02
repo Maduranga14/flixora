@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../core/logging/app_logger.dart';
 import '../../domain/authorized_embed_playback_config.dart';
+import '../../domain/dynamic_provider_spec.dart';
 import '../../domain/embed_origin_policy.dart';
+import 'embed_iframe_wrapper_builder.dart';
 
 enum EmbedPlaybackStatus { loading, ready, error, crashed }
 
@@ -455,13 +457,19 @@ class AuthorizedEmbedGuard extends ChangeNotifier {
       }
     }
 
-    final allowed = EmbedOriginPolicy.isAllowedNavigation(
-      target,
-      isMainFrame: isMainFrame,
-      allowedOrigins: config.allowedOrigins,
-      allowSubframeHttps: config.allowSubframeHttps,
-      allowedSubframeOrigins: config.allowedSubframeOrigins,
-    );
+    final isWrapperNavigation = isMainFrame &&
+        !isRedirect &&
+        config.embedMode == EmbedMode.iframeWrapper &&
+        target == EmbedIframeWrapperBuilder.wrapperUri;
+
+    final allowed = isWrapperNavigation ||
+        EmbedOriginPolicy.isAllowedNavigation(
+          target,
+          isMainFrame: isMainFrame,
+          allowedOrigins: config.allowedOrigins,
+          allowSubframeHttps: config.allowSubframeHttps,
+          allowedSubframeOrigins: config.allowedSubframeOrigins,
+        );
     final sanitized = _sanitizeUri(target);
     if (allowed) {
       if (isMainFrame) {

@@ -1164,5 +1164,317 @@ void main() {
         isFalse,
       );
     });
+
+    test('synthetic HTTPS wrapper interception, origin scoping, and directNavigation isolation', () {
+      final source = PlayableSource(
+        id: 'embed_wrapper_test',
+        providerName: 'Wrapper Embed',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/550'),
+        license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+      );
+
+      final directCfg = AuthorizedEmbedPlaybackConfig(
+        source: source,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        embedMode: EmbedMode.directNavigation,
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(directCfg)
+            .useShouldInterceptRequest,
+        isFalse,
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.buildInitialUrlRequest(
+          directCfg,
+          source.uri,
+        ).url.toString(),
+        'https://player.example.org/embed/550',
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.handleWrapperInterceptRequest(
+          config: directCfg,
+          request: WebResourceRequest(
+            url: WebUri('https://flixora-embed-wrapper.invalid/'),
+            isForMainFrame: true,
+          ),
+        ),
+        isNull,
+      );
+
+      final directGuard = AuthorizedEmbedGuard(config: directCfg);
+      expect(
+        directGuard.handleNavigationRequest(
+          Uri.parse('https://flixora-embed-wrapper.invalid/'),
+          isMainFrame: true,
+        ),
+        isFalse,
+      );
+      directGuard.dispose();
+
+      final wrapperCfg = AuthorizedEmbedPlaybackConfig(
+        source: source,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        allowJavaScript: true,
+        allowSubframeHttps: true,
+        allowedSubframeOrigins: const <String>{'https://player.example.org'},
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.buildInAppWebViewSettings(wrapperCfg)
+            .useShouldInterceptRequest,
+        isTrue,
+      );
+      expect(
+        AuthorizedEmbedPlaybackPage.buildInitialUrlRequest(
+          wrapperCfg,
+          source.uri,
+        ).url.toString(),
+        'https://flixora-embed-wrapper.invalid/',
+      );
+
+      // Intercepts exact synthetic URL on main frame (Android isForMainFrame=true & Windows null)
+      for (final mainFrameFlag in <bool?>[true, null]) {
+        final res = AuthorizedEmbedPlaybackPage.handleWrapperInterceptRequest(
+          config: wrapperCfg,
+          request: WebResourceRequest(
+            url: WebUri('https://flixora-embed-wrapper.invalid/'),
+            isForMainFrame: mainFrameFlag,
+          ),
+        );
+        expect(res, isNotNull);
+        expect(res!.statusCode, 200);
+        expect(res.contentType, 'text/html');
+        expect(
+          String.fromCharCodes(res.data!),
+          contains('<iframe src="https://player.example.org/embed/550"'),
+        );
+      }
+
+      // Does not intercept subframe requests even for synthetic URL
+      expect(
+        AuthorizedEmbedPlaybackPage.handleWrapperInterceptRequest(
+          config: wrapperCfg,
+          request: WebResourceRequest(
+            url: WebUri('https://flixora-embed-wrapper.invalid/'),
+            isForMainFrame: false,
+          ),
+        ),
+        isNull,
+      );
+
+      // Does not intercept provider URLs, media URLs, or other paths
+      for (final otherUrl in const <String>[
+        'https://player.example.org/embed/550',
+        'https://flixora-embed-wrapper.invalid/other',
+        'https://cdn.example.org/video.m3u8',
+      ]) {
+        expect(
+          AuthorizedEmbedPlaybackPage.handleWrapperInterceptRequest(
+            config: wrapperCfg,
+            request: WebResourceRequest(
+              url: WebUri(otherUrl),
+              isForMainFrame: true,
+            ),
+          ),
+          isNull,
+          reason: '$otherUrl must not be intercepted',
+        );
+      }
+
+      final guard = AuthorizedEmbedGuard(config: wrapperCfg);
+      // Wrapper URL allowed on main frame (non-redirect)
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://flixora-embed-wrapper.invalid/'),
+          isMainFrame: true,
+        ),
+        isTrue,
+      );
+      // Wrapper URL rejected on redirects and subframes
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://flixora-embed-wrapper.invalid/'),
+          isMainFrame: true,
+          isRedirect: true,
+        ),
+        isFalse,
+      );
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://flixora-embed-wrapper.invalid/'),
+          isMainFrame: false,
+        ),
+        isFalse,
+      );
+      // Provider iframe subframe load is allowed
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://player.example.org/embed/550'),
+          isMainFrame: false,
+        ),
+        isTrue,
+      );
+      // Unauthorized third-party subframe remains blocked
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://evil-ads.example.net/banner'),
+          isMainFrame: false,
+        ),
+        isFalse,
+      );
+      // Unauthorized main-frame navigation remains blocked
+      expect(
+        guard.handleNavigationRequest(
+          Uri.parse('https://evil.example.net/phish'),
+          isMainFrame: true,
+        ),
+        isFalse,
+      );
+      guard.dispose();
+    });
+
+    test('WrapperInterceptSession enforces one-shot synthetic wrapper response per load/retry and isolates instances', () {
+      final authorizedSource = PlayableSource(
+        id: 'embed_wrapper_oneshot',
+        providerName: 'Wrapper Embed',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/550'),
+        license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+      );
+      final wrapperCfg = AuthorizedEmbedPlaybackConfig(
+        source: authorizedSource,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        allowJavaScript: true,
+        allowSubframeHttps: true,
+        allowedSubframeOrigins: const <String>{'https://player.example.org'},
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      final wrapperRequest = WebResourceRequest(
+        url: WebUri('https://flixora-embed-wrapper.invalid/'),
+        isForMainFrame: true,
+      );
+
+      // 1. First matching request receives the response; second returns null.
+      final session = WrapperInterceptSession(embedMode: EmbedMode.iframeWrapper);
+      expect(session.isPending, isTrue);
+      final first = session.handleRequest(
+        config: wrapperCfg,
+        request: wrapperRequest,
+      );
+      expect(first, isNotNull);
+      expect(first!.statusCode, 200);
+      expect(session.isPending, isFalse);
+
+      final second = session.handleRequest(
+        config: wrapperCfg,
+        request: wrapperRequest,
+      );
+      expect(second, isNull);
+
+      // 2. Retry (reset) permits one new response, then returns null again.
+      session.reset(embedMode: EmbedMode.iframeWrapper);
+      expect(session.isPending, isTrue);
+      final afterRetry = session.handleRequest(
+        config: wrapperCfg,
+        request: wrapperRequest,
+      );
+      expect(afterRetry, isNotNull);
+      expect(session.isPending, isFalse);
+      expect(
+        session.handleRequest(config: wrapperCfg, request: wrapperRequest),
+        isNull,
+      );
+
+      // 3. Invalid provider configuration does not consume the pending state.
+      final unauthorizedSource = PlayableSource(
+        id: 'embed_wrapper_unauth',
+        providerName: 'Unauthorized',
+        type: SourceType.embeddedDeferred,
+        uri: Uri.parse('https://player.example.org/embed/550'),
+        license: const SourceLicenseInfo(name: 'none', isAuthorized: false),
+      );
+      final unauthorizedCfg = AuthorizedEmbedPlaybackConfig(
+        source: unauthorizedSource,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      final invalidHostCfg = AuthorizedEmbedPlaybackConfig(
+        source: PlayableSource(
+          id: 'embed_wrapper_bad_host',
+          providerName: 'Localhost',
+          type: SourceType.embeddedDeferred,
+          uri: Uri.parse('https://127.0.0.1/embed/550'),
+          license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+        ),
+        allowedOrigins: const <String>{'https://player.example.org'},
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      final validationSession = WrapperInterceptSession(
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      expect(
+        validationSession.handleRequest(
+          config: unauthorizedCfg,
+          request: wrapperRequest,
+        ),
+        isNull,
+      );
+      expect(validationSession.isPending, isTrue);
+      expect(
+        validationSession.handleRequest(
+          config: invalidHostCfg,
+          request: wrapperRequest,
+        ),
+        isNull,
+      );
+      expect(validationSession.isPending, isTrue);
+      // Valid config still succeeds once.
+      expect(
+        validationSession.handleRequest(
+          config: wrapperCfg,
+          request: wrapperRequest,
+        ),
+        isNotNull,
+      );
+      expect(validationSession.isPending, isFalse);
+
+      // 4. Direct navigation never intercepts the wrapper URL.
+      final directCfg = AuthorizedEmbedPlaybackConfig(
+        source: authorizedSource,
+        allowedOrigins: const <String>{'https://player.example.org'},
+        embedMode: EmbedMode.directNavigation,
+      );
+      final directSession = WrapperInterceptSession(
+        embedMode: EmbedMode.directNavigation,
+      );
+      expect(directSession.isPending, isFalse);
+      expect(
+        directSession.handleRequest(
+          config: directCfg,
+          request: wrapperRequest,
+        ),
+        isNull,
+      );
+
+      // 5. Different playback instances have independent state.
+      final instanceA = WrapperInterceptSession(
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      final instanceB = WrapperInterceptSession(
+        embedMode: EmbedMode.iframeWrapper,
+      );
+      expect(
+        instanceA.handleRequest(config: wrapperCfg, request: wrapperRequest),
+        isNotNull,
+      );
+      expect(instanceA.isPending, isFalse);
+      expect(instanceB.isPending, isTrue);
+      expect(
+        instanceB.handleRequest(config: wrapperCfg, request: wrapperRequest),
+        isNotNull,
+      );
+      expect(instanceB.isPending, isFalse);
+    });
   });
 }

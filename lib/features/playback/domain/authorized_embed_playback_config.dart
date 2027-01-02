@@ -1,3 +1,4 @@
+import 'dynamic_provider_spec.dart';
 import 'playable_source.dart';
 
 /// Immutable configuration passed to the sandboxed embed playback layer when
@@ -12,6 +13,7 @@ class AuthorizedEmbedPlaybackConfig {
     this.blockPopups = false,
     this.blockAdOverlays = false,
     this.adOverlaySelectors = const <String>[],
+    this.embedMode = EmbedMode.directNavigation,
     this.mediaTitle,
     this.seasonNumber,
     this.episodeNumber,
@@ -25,6 +27,7 @@ class AuthorizedEmbedPlaybackConfig {
   final bool blockPopups;
   final bool blockAdOverlays;
   final List<String> adOverlaySelectors;
+  final EmbedMode embedMode;
   final String? mediaTitle;
   final int? seasonNumber;
   final int? episodeNumber;

@@ -1,4 +1,5 @@
 import 'package:flixora/features/playback/domain/authorized_embed_playback_config.dart';
+import 'package:flixora/features/playback/domain/dynamic_provider_spec.dart';
 import 'package:flixora/features/playback/domain/playable_source.dart';
 import 'package:flixora/features/playback/presentation/embed/embed_ad_overlay_filter_script_builder.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -149,8 +150,19 @@ void main() {
       expect(diagOn, contains('postLoadDiagScheduled'));
       expect(diagOn, contains('2000'));
       expect(diagOn, contains('observerStarted: observerStarted'));
-      expect(diagOn, contains('inspected: inspectedCount'));
-      expect(diagOn, contains('hidden: hiddenCount'));
+      expect(diagOn, contains('inspected: stats.inspected'));
+      expect(diagOn, contains('hidden: stats.hidden'));
+      expect(diagOn, contains('shadowFound: stats.shadowFound || 0'));
+      expect(diagOn, contains('shadowTraversed: stats.shadowTraversed || 0'));
+      expect(diagOn, contains('hitCandidateLimit: Boolean(stats.hitCandidateLimit)'));
+      expect(diagOn, contains('hitAllNodesLimit: Boolean(stats.hitAllNodesLimit)'));
+      expect(diagOn, contains('hitShadowLimit: Boolean(stats.hitShadowLimit)'));
+      expect(diagOn, contains('hasVpnText: hasVpn'));
+      expect(diagOn, contains('hasDownloadText: hasDl'));
+      expect(diagOn, contains('isAboutBlank: isAboutBlank'));
+      expect(diagOn, contains('isSrcdoc: isSrcdoc'));
+      expect(diagOn, contains('parentAccessible: parentAccessible'));
+      expect(diagOn, isNot(contains('attachShadow')));
       expect(diagOn, contains('hasPromoText: CTA_PATTERN.test(promoText)'));
       expect(diagOn, isNot(contains('document.cookie')));
       expect(diagOn, isNot(contains('localStorage')));
@@ -161,6 +173,272 @@ void main() {
         enableDiagnostics: false,
       )!;
       expect(diagOff, contains('var enableDiag = false;'));
+    });
+
+    test('registers debug diagnostic relay before allowedOrigins early-return while keeping wrapper DOM filtering disabled', () {
+      final config = AuthorizedEmbedPlaybackConfig(
+        source: PlayableSource(
+          id: 'keepfast_movie_embed',
+          providerName: 'KeepFast',
+          type: SourceType.embeddedDeferred,
+          uri: Uri.parse('https://keepfast.st/embed/movie/969681'),
+          license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+        ),
+        allowedOrigins: const <String>{'https://keepfast.st'},
+        allowJavaScript: true,
+        allowSubframeHttps: true,
+        allowedSubframeOrigins: const <String>{
+          'https://keepfast.st',
+          'https://stellardraftnexus.com',
+        },
+        blockAdOverlays: true,
+        embedMode: EmbedMode.iframeWrapper,
+      );
+
+      final diagOn = EmbedAdOverlayFilterScriptBuilder.buildForConfig(
+        config,
+        enableDiagnostics: true,
+      )!;
+      final listenerIndex = diagOn.indexOf('window.__flixoraDiagListener = true;');
+      final originCheckIndex = diagOn.indexOf(
+        'if (allowedOrigins.indexOf(currentOrigin) === -1 && !isTrustedAboutBlankChild())',
+      );
+      final filterActiveIndex = diagOn.indexOf('window.__flixoraAdFilterActive = true;');
+
+      expect(listenerIndex, greaterThan(-1));
+      expect(originCheckIndex, greaterThan(listenerIndex));
+      expect(filterActiveIndex, greaterThan(originCheckIndex));
+      // Synthetic wrapper origin must not be added to allowedOrigins.
+      expect(diagOn, isNot(contains('flixora-embed-wrapper.invalid')));
+      // Incoming diagnostic messages must validate event.origin against allowedOrigins.
+      expect(
+        diagOn,
+        contains(
+          'if (allowedOrigins.length === 0 || allowedOrigins.indexOf(e.origin) === -1) return;',
+        ),
+      );
+      expect(diagOn, contains('https://keepfast.st'));
+      expect(diagOn, contains('https://stellardraftnexus.com'));
+
+      final diagOff = EmbedAdOverlayFilterScriptBuilder.buildForConfig(
+        config,
+        enableDiagnostics: false,
+      )!;
+      expect(diagOff, contains('var enableDiag = false;'));
+      expect(
+        diagOff,
+        contains('if (enableDiag && window.self === window.top && !window.__flixoraDiagListener)'),
+      );
+    });
+
+    test('ad-container identifier heuristic matches rotating ad classes without matching ordinary or player words', () {
+      const positiveCases = <String>[
+        'homeAd',
+        'horizontalAd',
+        'insertad',
+        'leaderAdvert',
+        'header-ad-wrapper',
+        'ad-banner',
+        'ad_box',
+      ];
+      for (final ident in positiveCases) {
+        expect(
+          EmbedAdOverlayFilterScriptBuilder.matchesAdContainerIdentifier(ident),
+          isTrue,
+          reason: '$ident should match ad-container heuristic',
+        );
+      }
+
+      const negativeCases = <String>[
+        'header',
+        'fade',
+        'loading',
+        'vds-buffering-indicator',
+        'vds-slider-track',
+        'play-pause-button',
+        'resume',
+        'ad-free-badge',
+      ];
+      for (final ident in negativeCases) {
+        expect(
+          EmbedAdOverlayFilterScriptBuilder.matchesAdContainerIdentifier(ident),
+          isFalse,
+          reason: '$ident must not match ad-container heuristic',
+        );
+      }
+
+      final enabledScript = EmbedAdOverlayFilterScriptBuilder.buildForConfig(
+        buildConfig(blockAdOverlays: true),
+        enableDiagnostics: false,
+      )!;
+      expect(enabledScript, contains('var enableHeuristic = true;'));
+      expect(enabledScript, contains('hasAdContainerIdentifier(el)'));
+      // Guard ordering: protected-element & fixed/absolute checks precede identifier check.
+      final protectedIdx = enabledScript.indexOf('if (isProtectedPlayerElement(el)) return false;');
+      final posIdx = enabledScript.indexOf("if (pos !== 'fixed' && pos !== 'absolute') return false;");
+      final identIdx = enabledScript.indexOf('if (hasAdContainerIdentifier(el)) {');
+      expect(protectedIdx, greaterThan(-1));
+      expect(posIdx, greaterThan(protectedIdx));
+      expect(identIdx, greaterThan(posIdx));
+
+      // blockAdOverlays=false with only custom selectors disables heuristic.
+      final disabledScript = EmbedAdOverlayFilterScriptBuilder.buildForConfig(
+        buildConfig(
+          blockAdOverlays: false,
+          adOverlaySelectors: const <String>['.custom-ad'],
+        ),
+        enableDiagnostics: false,
+      )!;
+      expect(disabledScript, contains('var enableHeuristic = false;'));
+    });
+
+    test('trusts about:blank child only when accessible parent origin is in allowedOrigins', () {
+      const allowed = <String>[
+        'https://keepfast.st',
+        'https://stellardraftnexus.com',
+      ];
+
+      // Positive: about:blank child with accessible allowed parent origins.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'about:blank',
+          isTop: false,
+          parentAccessible: true,
+          parentOrigin: 'https://keepfast.st',
+        ),
+        isTrue,
+      );
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'about:blank#frag',
+          isTop: false,
+          parentAccessible: true,
+          parentOrigin: 'https://stellardraftnexus.com',
+        ),
+        isTrue,
+      );
+
+      // Positive: existing allowed-origin frame unchanged.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'https://stellardraftnexus.com',
+          currentHref: 'https://stellardraftnexus.com/embed/123',
+          isTop: false,
+          parentAccessible: false,
+        ),
+        isTrue,
+      );
+
+      // Negative: about:blank child with unapproved parent origin.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'about:blank',
+          isTop: false,
+          parentAccessible: true,
+          parentOrigin: 'https://evil-ads.example.net',
+        ),
+        isFalse,
+      );
+
+      // Negative: about:blank child whose parent access throws / is inaccessible.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'about:blank',
+          isTop: false,
+          parentAccessible: false,
+          parentOrigin: 'https://keepfast.st',
+        ),
+        isFalse,
+      );
+
+      // Negative: top-level about:blank document.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'about:blank',
+          isTop: true,
+          parentAccessible: false,
+        ),
+        isFalse,
+      );
+
+      // Negative: opaque-origin srcdoc or sandboxed frame.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'about:srcdoc',
+          isTop: false,
+          parentAccessible: true,
+          parentOrigin: 'https://stellardraftnexus.com',
+        ),
+        isFalse,
+      );
+
+      // Negative: ordinary opaque-origin frame without accessible trusted parent.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'null',
+          currentHref: 'data:text/html,hi',
+          isTop: false,
+          parentAccessible: false,
+        ),
+        isFalse,
+      );
+
+      // Negative: ordinary disallowed origin.
+      expect(
+        EmbedAdOverlayFilterScriptBuilder.isTrustedFrameContext(
+          allowedOrigins: allowed,
+          currentOrigin: 'https://untrusted.example.com',
+          currentHref: 'https://untrusted.example.com/ad',
+          isTop: false,
+          parentAccessible: false,
+        ),
+        isFalse,
+      );
+
+      final script = EmbedAdOverlayFilterScriptBuilder.buildForConfig(
+        AuthorizedEmbedPlaybackConfig(
+          source: PlayableSource(
+            id: 'keepfast_movie_embed',
+            providerName: 'KeepFast',
+            type: SourceType.embeddedDeferred,
+            uri: Uri.parse('https://keepfast.st/embed/movie/969681'),
+            license: const SourceLicenseInfo(name: 'explicit', isAuthorized: true),
+          ),
+          allowedOrigins: const <String>{'https://keepfast.st'},
+          allowJavaScript: true,
+          allowSubframeHttps: true,
+          allowedSubframeOrigins: const <String>{
+            'https://keepfast.st',
+            'https://stellardraftnexus.com',
+          },
+          blockAdOverlays: true,
+          embedMode: EmbedMode.iframeWrapper,
+        ),
+        enableDiagnostics: false,
+      )!;
+      expect(script, contains('function isTrustedAboutBlankChild()'));
+      expect(
+        script,
+        contains(
+          'if (allowedOrigins.indexOf(currentOrigin) === -1 && !isTrustedAboutBlankChild())',
+        ),
+      );
+      expect(script, isNot(contains('"null"')));
+      expect(script, isNot(contains('document.domain')));
     });
   });
 }

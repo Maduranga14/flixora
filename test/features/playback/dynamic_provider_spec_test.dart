@@ -542,5 +542,45 @@ void main() {
       expect(badRes.isFailure, isTrue);
       expect(badRes.failureOrNull!.code, 'unsafe_allowed_origin');
     });
+
+    test('DynamicEmbedTemplateSpec parses and serializes embed_mode with direct_navigation default and rejects invalid values', () {
+      final omitted = DynamicEmbedTemplateSpec.tryFromJson(<String, dynamic>{
+        'require_authorized_endpoint': true,
+        'default_source_type': 'embedded_deferred',
+      })!;
+      expect(omitted.embedMode, EmbedMode.directNavigation);
+      expect(omitted.toJson().containsKey('embed_mode'), isFalse);
+
+      final explicitDirect = DynamicEmbedTemplateSpec.tryFromJson(<String, dynamic>{
+        'require_authorized_endpoint': true,
+        'default_source_type': 'embedded_deferred',
+        'embed_mode': 'direct_navigation',
+      })!;
+      expect(explicitDirect.embedMode, EmbedMode.directNavigation);
+      expect(explicitDirect.toJson().containsKey('embed_mode'), isFalse);
+
+      final iframeMode = DynamicEmbedTemplateSpec.tryFromJson(<String, dynamic>{
+        'require_authorized_endpoint': true,
+        'default_source_type': 'embedded_deferred',
+        'embed_mode': 'iframe_wrapper',
+      })!;
+      expect(iframeMode.embedMode, EmbedMode.iframeWrapper);
+      expect(iframeMode.toJson()['embed_mode'], 'iframe_wrapper');
+
+      final invalidRes = DynamicProviderSpecValidator.validatePublicSettings(
+        <String, dynamic>{
+          'spec_version': '1.0',
+          'integration_type': 'dynamic_embed_template',
+          'auth_mode': 'none',
+          'api_base_url': 'https://player.example.org',
+          'embed_template': <String, dynamic>{
+            'require_authorized_endpoint': true,
+            'default_source_type': 'embedded_deferred',
+            'embed_mode': 'popup_window',
+          },
+        },
+      );
+      expect(invalidRes.isFailure, isTrue);
+    });
   });
 }
