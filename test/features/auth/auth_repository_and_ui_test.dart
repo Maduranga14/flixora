@@ -548,7 +548,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Guest Mode'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
+      expect(find.text('FLIXORA'), findsOneWidget);
+      expect(find.text('Account Preferences'), findsNothing);
+      expect(find.byType(SegmentedButton<AuthFormMode>), findsNothing);
       expect(find.text('Sign In'), findsWidgets);
 
       // Submit empty form -> validation errors appear.
@@ -582,8 +585,110 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Sign Out'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Guest Mode'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
       expect(fakeClient.signOutCalled, isTrue);
+    });
+
+    testWidgets(
+        'navigates between sign-in, registration, password reset, toggles password visibility, and supports Continue as Guest and responsive layouts',
+        (tester) async {
+      for (final size in const <Size>[Size(1280, 800), Size(390, 844)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeClient = _FakeGoTrueClient();
+        final db = AppDatabase(NativeDatabase.memory());
+        final repo = SupabaseAuthRepository(
+          authClient: fakeClient,
+          logger: StructuredAppLogger(verbose: false),
+        );
+        addTearDown(() async {
+          await repo.dispose();
+          await fakeClient.close();
+          await db.close();
+        });
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              authRepositoryProvider.overrideWithValue(repo),
+            ],
+            child: MaterialApp(
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: Center(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const AccountPage(),
+                        ),
+                      ),
+                      child: const Text('Open Auth'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open Auth'));
+        await tester.pumpAndSettle();
+
+        // Sign-in screen
+        expect(find.text('Welcome back'), findsOneWidget);
+        expect(find.text('Forgot password?'), findsOneWidget);
+        expect(find.text('Create account'), findsOneWidget);
+        expect(find.text('Continue as Guest'), findsOneWidget);
+
+        // Password visibility toggle
+        expect(find.byTooltip('Show password'), findsOneWidget);
+        await tester.tap(find.byTooltip('Show password'));
+        await tester.pump();
+        expect(find.byTooltip('Hide password'), findsOneWidget);
+
+        // Navigate to Registration screen and back
+        await tester.ensureVisible(find.text('Create account'));
+        await tester.tap(find.text('Create account'));
+        await tester.pumpAndSettle();
+        expect(find.text('Create your account'), findsOneWidget);
+        expect(find.text('Display Name (optional)'), findsOneWidget);
+        expect(
+          find.widgetWithText(FilledButton, 'Create Account'),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Sign in'));
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        expect(find.text('Welcome back'), findsOneWidget);
+
+        // Navigate to Password Reset screen and back
+        await tester.ensureVisible(find.text('Forgot password?'));
+        await tester.tap(find.text('Forgot password?'));
+        await tester.pumpAndSettle();
+        expect(find.text('Reset password'), findsOneWidget);
+        expect(
+          find.widgetWithText(FilledButton, 'Send Reset Link'),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Back to Sign In'));
+        await tester.tap(find.text('Back to Sign In'));
+        await tester.pumpAndSettle();
+        expect(find.text('Welcome back'), findsOneWidget);
+
+        // Continue as Guest pops back to the app
+        await tester.ensureVisible(find.text('Continue as Guest'));
+        await tester.tap(find.text('Continue as Guest'));
+        await tester.pumpAndSettle();
+        expect(find.text('Open Auth'), findsOneWidget);
+        expect(find.byType(AccountPage), findsNothing);
+      }
     });
 
     test('resolves role from roleLookup (user_roles), ignores appMetadata, and updates on refreshAccountRole', () async {
@@ -748,7 +853,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Sign In'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Create'));
+        await tester.ensureVisible(find.text('Create account'));
+        await tester.tap(find.text('Create account'));
         await tester.pumpAndSettle();
         await tester.enterText(
           find.widgetWithText(TextFormField, 'Email'),
