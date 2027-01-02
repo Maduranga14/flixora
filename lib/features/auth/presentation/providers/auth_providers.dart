@@ -313,3 +313,15 @@ class AuthController extends Notifier<AuthActionState> {
 
 final authControllerProvider =
     NotifierProvider<AuthController, AuthActionState>(AuthController.new);
+
+class PostAuthHomeNavigationNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void requestNavigateHome() => state++;
+}
+
+final postAuthHomeNavigationProvider =
+    NotifierProvider<PostAuthHomeNavigationNotifier, int>(
+  PostAuthHomeNavigationNotifier.new,
+);

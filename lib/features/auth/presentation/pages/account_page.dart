@@ -25,6 +25,7 @@ class _AccountPageState extends ConsumerState<AccountPage> {
   final _displayNameController = TextEditingController();
   bool _obscurePassword = true;
   bool _mergeDialogOpen = false;
+  bool _navigatedHomeAfterAuth = false;
 
   @override
   void dispose() {
@@ -32,6 +33,13 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     _passwordController.dispose();
     _displayNameController.dispose();
     super.dispose();
+  }
+
+  void _navigateHomeAfterAuth() {
+    if (!mounted || _navigatedHomeAfterAuth) return;
+    _navigatedHomeAfterAuth = true;
+    ref.read(postAuthHomeNavigationProvider.notifier).requestNavigateHome();
+    Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   Future<void> _submit(AuthFormMode mode) async {
@@ -43,7 +51,13 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     switch (mode) {
       case AuthFormMode.signIn:
         final ok = await controller.signIn(email: email, password: password);
-        if (ok) _passwordController.clear();
+        if (ok) {
+          _passwordController.clear();
+          if (mounted &&
+              ref.read(authControllerProvider).pendingGuestMerge == null) {
+            _navigateHomeAfterAuth();
+          }
+        }
         break;
       case AuthFormMode.signUp:
         final ok = await controller.signUp(
@@ -51,7 +65,14 @@ class _AccountPageState extends ConsumerState<AccountPage> {
           password: password,
           displayName: _displayNameController.text.trim(),
         );
-        if (ok) _passwordController.clear();
+        if (ok) {
+          _passwordController.clear();
+          if (mounted &&
+              ref.read(authControllerProvider).pendingGuestMerge == null &&
+              !ref.read(authRepositoryProvider).currentAccount.isGuest) {
+            _navigateHomeAfterAuth();
+          }
+        }
         break;
       case AuthFormMode.resetPassword:
         await controller.sendPasswordReset(email: email);
@@ -148,6 +169,11 @@ class _AccountPageState extends ConsumerState<AccountPage> {
       } else {
         controller.dismissGuestMerge();
       }
+      if (mounted &&
+          ref.read(authControllerProvider).pendingGuestMerge == null &&
+          !ref.read(authRepositoryProvider).currentAccount.isGuest) {
+        _navigateHomeAfterAuth();
+      }
     } finally {
       _mergeDialogOpen = false;
     }
@@ -167,6 +193,9 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     );
 
     final account = ref.watch(currentAuthAccountProvider);
+    if (account.isGuest && _navigatedHomeAfterAuth) {
+      _navigatedHomeAfterAuth = false;
+    }
     final authRepo = ref.watch(authRepositoryProvider);
     final actionState = ref.watch(authControllerProvider);
 

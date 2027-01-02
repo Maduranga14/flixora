@@ -2,16 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flixora/app/app.dart';
 import 'package:flixora/app/providers.dart';
 import 'package:flixora/core/config/app_config.dart';
 import 'package:flixora/core/config/supabase_bootstrap.dart';
 import 'package:flixora/core/database/app_database.dart' hide WatchHistoryEvent;
 import 'package:flixora/core/errors/app_failure.dart';
+import 'package:flixora/core/errors/result.dart';
 import 'package:flixora/core/logging/app_logger.dart';
 import 'package:flixora/features/auth/data/auth_fetch_diagnostics.dart';
 import 'package:flixora/features/auth/data/guest_only_auth_repository.dart';
 import 'package:flixora/features/auth/data/supabase_auth_repository.dart';
+import 'package:flixora/features/discovery/domain/media_item.dart';
+import 'package:flixora/features/discovery/domain/metadata_repository.dart';
+import 'package:flixora/features/discovery/presentation/pages/discovery_page.dart';
+import 'package:flixora/features/discovery/presentation/providers/discovery_providers.dart';
+import 'package:flixora/features/playback/presentation/providers/playback_providers.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
 import 'package:flixora/features/auth/domain/auth_models.dart';
@@ -648,5 +656,230 @@ void main() {
       expect(account.isGuest, isFalse);
       expect(account.role, 'user');
     });
+
+    testWidgets(
+      'FlixoraApp navigates to Home and clears AccountPage from back stack after sign-in and sign-up, stays on error, and preserves session restoration',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeClient = _FakeGoTrueClient();
+        final db = AppDatabase(NativeDatabase.memory());
+        final repo = SupabaseAuthRepository(
+          authClient: fakeClient,
+          logger: StructuredAppLogger(verbose: false),
+        );
+        addTearDown(() async {
+          await repo.dispose();
+          await fakeClient.close();
+          await db.close();
+        });
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              authRepositoryProvider.overrideWithValue(repo),
+              tmdbMetadataRepositoryProvider.overrideWithValue(
+                _TestEmptyMetadataRepo(MetadataProviderId.tmdb),
+              ),
+              anilistMetadataRepositoryProvider.overrideWithValue(
+                _TestEmptyMetadataRepo(MetadataProviderId.anilist),
+              ),
+              providerCatalogSyncProvider.overrideWithValue(() async {}),
+            ],
+            child: const FlixoraApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(DiscoveryPage), findsOneWidget);
+
+        // Open User menu -> Sign In (pushes AccountPage)
+        await tester.tap(find.byTooltip('Dashboard & Sign In (Guest)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sign In'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AccountPage), findsOneWidget);
+
+        // Auth failure stays on AccountPage
+        fakeClient.nextError = const sb.AuthException('Invalid login credentials');
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Email'),
+          'user@flixora.test',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Password'),
+          'wrongpass',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AccountPage), findsOneWidget);
+        expect(find.text('Invalid email or password.'), findsOneWidget);
+
+        // Successful sign-in navigates to Home and clears AccountPage from back stack
+        fakeClient.nextError = null;
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Password'),
+          'password123',
+        );
+        await tester.ensureVisible(find.widgetWithText(FilledButton, 'Sign In'));
+        await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountPage), findsNothing);
+        expect(find.byType(DiscoveryPage), findsOneWidget);
+        expect(
+          Navigator.of(tester.element(find.byType(DiscoveryPage))).canPop(),
+          isFalse,
+        );
+
+        // Sign out returns to guest mode without breaking navigation
+        await tester.tap(find.byTooltip('Dashboard & Sign Out (Signed In)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sign Out'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Dashboard & Sign In (Guest)'), findsOneWidget);
+
+        // Registration flow navigates to Home when session is active
+        await tester.tap(find.byTooltip('Dashboard & Sign In (Guest)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sign In'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Create'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Email'),
+          'new@flixora.test',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Password'),
+          'password123',
+        );
+        await tester.ensureVisible(
+          find.widgetWithText(FilledButton, 'Create Account'),
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create Account'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AccountPage), findsNothing);
+        expect(find.byType(DiscoveryPage), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets('FlixoraApp restores existing authenticated session on Home without redirect errors', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final user = _FakeGoTrueClient.makeUser(
+        id: 'restored-1',
+        email: 'restored@flixora.test',
+      );
+      final fakeClient = _FakeGoTrueClient(
+        initialSession: _FakeGoTrueClient.makeSession(user),
+      );
+      final db = AppDatabase(NativeDatabase.memory());
+      final repo = SupabaseAuthRepository(
+        authClient: fakeClient,
+        logger: StructuredAppLogger(verbose: false),
+      );
+      addTearDown(() async {
+        await repo.dispose();
+        await fakeClient.close();
+        await db.close();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            authRepositoryProvider.overrideWithValue(repo),
+            tmdbMetadataRepositoryProvider.overrideWithValue(
+              _TestEmptyMetadataRepo(MetadataProviderId.tmdb),
+            ),
+            anilistMetadataRepositoryProvider.overrideWithValue(
+              _TestEmptyMetadataRepo(MetadataProviderId.anilist),
+            ),
+            providerCatalogSyncProvider.overrideWithValue(() async {}),
+          ],
+          child: const FlixoraApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(DiscoveryPage), findsOneWidget);
+      expect(find.byType(AccountPage), findsNothing);
+      expect(find.byTooltip('Dashboard & Sign Out (Signed In)'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
   });
+}
+
+class _TestEmptyMetadataRepo implements MetadataRepository {
+  _TestEmptyMetadataRepo(this.providerId);
+
+  @override
+  final MetadataProviderId providerId;
+
+  @override
+  Future<Result<MediaItem>> getDetails({
+    required String externalId,
+    required MediaType type,
+    CancelToken? cancelToken,
+  }) async =>
+      const Success<MediaItem>(
+        MediaItem(
+          externalId: '1',
+          provider: MetadataProviderId.tmdb,
+          mediaType: MediaType.movie,
+          title: 'Sample',
+        ),
+      );
+
+  @override
+  Future<Result<PagedMediaResult>> getPopular({
+    required MediaType type,
+    int page = 1,
+    CancelToken? cancelToken,
+  }) async =>
+      const Success<PagedMediaResult>(
+        PagedMediaResult(items: <MediaItem>[], page: 1, hasNextPage: false),
+      );
+
+  @override
+  Future<Result<PagedMediaResult>> getTrending({
+    MediaType? type,
+    int page = 1,
+    CancelToken? cancelToken,
+  }) async =>
+      const Success<PagedMediaResult>(
+        PagedMediaResult(items: <MediaItem>[], page: 1, hasNextPage: false),
+      );
+
+  @override
+  Future<Result<List<EpisodeSummary>>> getTvSeasonDetails({
+    required String tvId,
+    required int seasonNumber,
+    CancelToken? cancelToken,
+  }) async =>
+      const Success<List<EpisodeSummary>>(<EpisodeSummary>[]);
+
+  @override
+  Future<Result<PagedMediaResult>> search({
+    required String query,
+    MediaType? type,
+    int page = 1,
+    CancelToken? cancelToken,
+  }) async =>
+      const Success<PagedMediaResult>(
+        PagedMediaResult(items: <MediaItem>[], page: 1, hasNextPage: false),
+      );
 }

@@ -83,6 +83,11 @@ class _FlixoraAppState extends ConsumerState<FlixoraApp>
         _triggerSyncIfAuthenticated();
       }
     });
+    ref.listen<int>(postAuthHomeNavigationProvider, (prev, next) {
+      if (next != prev && _selectedIndex != 0 && mounted) {
+        setState(() => _selectedIndex = 0);
+      }
+    });
 
     final currentAccount = ref.watch(currentAuthAccountProvider);
 
